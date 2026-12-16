@@ -4,7 +4,7 @@
 
 An unofficial, fully offline Android app for the **Flashback ONE35 V2** film-style digital camera:
 a Bluetooth remote shutter with a self-timer, photo download over the camera's own Wi-Fi, and a RAW
-(DNG) editor with the camera's film looks.
+(DNG) editor with the camera's film looks. These film looks were using [lofilogic's project](https://github.com/lofilogic/flashback-raw-editor).
 
 - **No account, no sign-in, no internet.** The app only ever talks to the camera.
 - **Remote shutter**: fire now, or after 3, 5 or 10 seconds (the countdown runs on the phone).
@@ -16,8 +16,14 @@ a Bluetooth remote shutter with a self-timer, photo download over the camera's o
 > Tykee Labs. "Flashback" and "ONE35" are their trademarks, used here only to say which camera this
 > works with.
 
-![FlashFront screens](docs/images/design.jpg)
-<sub>Design mockup with placeholder photos.</sub>
+## Looks
+Pick a look in the editor and see it on the photo straight away: Disposable, Point & Shoot, Rangefinder,
+Monochrome and Classic V1. Then fine-tune exposure, warmth, tint and push/pull.
+
+![The look selector: Disposable, Point & Shoot, Rangefinder, Monochrome, Classic V1](docs/images/looks.jpg)
+
+![Camera and Roll screens](docs/images/design.jpg)
+<sub>Camera and Roll screens (mockup with placeholder photos).</sub>
 
 ## Install
 Download the APK from [Releases](../../releases) and open it on your phone (Android 8+, 64-bit ARM;
