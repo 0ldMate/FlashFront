@@ -39,6 +39,9 @@ you may need to allow installs from your browser or file manager).
    turns the camera's Wi-Fi off again.
 4. Tap a photo on the Roll to edit it.
 
+## Want a discount on a Flashback Camera?
+Use my [affiliate link](https://www.joinflashback.co/JOSH37952) for 5% off your order. 
+
 ## How it works
 The camera protocol (Bluetooth characteristics, Wi-Fi provisioning, the camera's HTTP file API) was
 worked out by studying the official app; see [docs/camera-protocol.md](docs/camera-protocol.md).
