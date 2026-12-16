@@ -1,0 +1,6 @@
+node_modules/
+ios/
+.expo/
+dist/
+*.apk
+*.aab

@@ -1,0 +1,27 @@
+{
+ "nolut": {
+  "vibe": {
+   "lut_ref": "",
+   "enable_grain": false
+  },
+  "adj": {
+   "exposure_ev": 0.3,
+   "wb_temp": -800,
+   "tint": 5
+  }
+ },
+ "lut": {
+  "vibe": {
+   "lut_ref": "user:/tmp/fbm/test/fixtures/test.cube",
+   "enable_grain": false,
+   "enable_edge_softness": true,
+   "ca_pixels": 8.0
+  },
+  "adj": {
+   "exposure_ev": -0.5,
+   "wb_temp": 1500,
+   "tint": -3,
+   "push_pull_ev": 0.7
+  }
+ }
+}

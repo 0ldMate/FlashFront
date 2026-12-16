@@ -1,0 +1,16 @@
+// Use Google's mirror of Maven Central (Central rate-limits this environment).
+def fix = { RepositoryHandler repos ->
+  repos.withType(MavenArtifactRepository).configureEach { r ->
+    def u = r.url.toString()
+    if (u.startsWith('https://repo.maven.apache.org/maven2') || u.startsWith('https://repo1.maven.org/maven2')) r.url = 'https://maven-central.storage-download.googleapis.com/maven2/'
+  }
+}
+beforeSettings { s ->
+  fix(s.pluginManagement.repositories)
+  // Central first: the plugin portal redirects jars to the rate-limited host.
+  s.pluginManagement.repositories.maven { url = 'https://maven-central.storage-download.googleapis.com/maven2/' }
+  s.pluginManagement.repositories.google()
+  s.pluginManagement.repositories.gradlePluginPortal()
+}
+allprojects { fix(buildscript.repositories); fix(repositories) }
+settingsEvaluated { s -> fix(s.pluginManagement.repositories); fix(s.dependencyResolutionManagement.repositories) }

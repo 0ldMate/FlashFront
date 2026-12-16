@@ -1,0 +1,8 @@
+{
+  "extends": "expo/tsconfig.base",
+  "compilerOptions": {
+    "strict": true,
+    "types": ["@webgpu/types", "react-native-webgpu"]
+  },
+  "include": ["src/**/*.ts", "src/**/*.tsx", "../src/**/*.ts", "declarations.d.ts"]
+}

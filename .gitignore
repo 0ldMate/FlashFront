@@ -1,0 +1,17 @@
+node_modules/
+*.apk
+*.aab
+# Signing: never commit release keys or their passwords
+*.jks
+*.keystore
+!app/android/app/debug.keystore
+keystore.properties
+# Android build output
+app/android/.gradle/
+app/android/build/
+app/android/app/build/
+app/android/app/.cxx/
+app/android/local.properties
+app/.expo/
+app/dist/
+.DS_Store
