@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Image, Pressable, ScrollView, Text, View } from 'react-native';
 import { Canvas, useCanvasRef, type RNCanvasContext } from 'react-native-webgpu';
 import { exportTitle, saveToGallery } from '../../lib/batch';
-import { defaultAdjustments, GpuPhoto, PUSH_PULL_RANGE_EV, VIBE_PRESETS, type ImageAdjustments, type Look } from '../../lib/core';
+import { defaultAdjustments, GpuPhoto, LOOKS, PUSH_PULL_RANGE_EV, type ImageAdjustments, type Look } from '../../lib/core';
 import { editAssets, useGpu } from '../../lib/gpu';
 import { writeThumb } from '../../lib/thumbs';
 import { cameraJpegFile, deletePhoto, frameLabel, photoFile, readLook, writeLook } from '../../lib/library';
@@ -150,7 +150,7 @@ export default function Edit() {
     try {
       const perm = await MediaLibrary.requestPermissionsAsync(true);
       if (!perm.granted) { Alert.alert('No access to photos', 'Allow saving to photos to export.'); return; }
-      setStatus('Rendering full size');
+      setStatus('Developing from the RAW');
       await yieldToUi();
       const px = await photo.pixels(look);
       photo.releaseFull();
@@ -198,7 +198,7 @@ export default function Edit() {
         )}
         {comparing && (
           <View style={{ position: 'absolute', top: 10, left: 10, backgroundColor: C.acc, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 4 }}>
-            <Text style={{ color: C.onAcc, fontFamily: F.monoBold, fontSize: 10, letterSpacing: 1.5 }}>{showCamera ? 'CAMERA JPEG' : 'ORIGINAL · NO LOOK'}</Text>
+            <Text style={{ color: C.onAcc, fontFamily: F.monoBold, fontSize: 10, letterSpacing: 1.5 }}>{showCamera ? 'CAMERA JPEG' : 'ORIGINAL · NO EDITS'}</Text>
           </View>
         )}
         {(status || (!gpu && !error)) && (
@@ -212,8 +212,8 @@ export default function Edit() {
       {look && (
         <ScrollView style={{ maxHeight: 360 }} contentContainerStyle={[s.pad, { paddingTop: 14, gap: 14 }]}>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-            {Object.entries(VIBE_PRESETS).map(([id, p]) => (
-              <Chip key={id} title={p.name} on={look.vibeId === id} onPress={() => setLook({ ...look, vibeId: id })} />
+            {LOOKS.map(({ id, name: title }) => (
+              <Chip key={id} title={title} on={look.vibeId === id} onPress={() => setLook({ ...look, vibeId: id })} />
             ))}
           </ScrollView>
           {SLIDERS.map((sl) => (

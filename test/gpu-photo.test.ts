@@ -96,6 +96,27 @@ test('no look matches the CPU neutral render', async (t) => {
   assert.ok(d.max <= 2, `max ${d.max}`);
 });
 
+test('Original applies the sliders and no film look, and matches the CPU', async (t) => {
+  if (!gpu) return t.skip('no WebGPU adapter');
+  const dng = syntheticDng(480, 320);
+  const session = new EditSession(developDng(dng), assets(true));
+  const photo = GpuPhoto.fromDng(gpu, dng, assets(true));
+  const plain = { vibeId: 'original', adjustments: { exposureEv: 0, wbTemp: 0, tint: 0, pushPullEv: 0 } };
+  const unedited = (await photo.pixels(null)).data;
+  assert.deepEqual((await photo.pixels(plain)).data, unedited);
+  // The test picture is bright enough to clip, which hides colour shifts, so darken it first.
+  const dark = { ...plain.adjustments, exposureEv: -2 };
+  const base = (await photo.pixels({ ...plain, adjustments: dark })).data;
+  for (const adj of [{ exposureEv: -0.7 }, { wbTemp: 1500 }, { tint: 30 }, { pushPullEv: 1 }, { exposureEv: -1.4, wbTemp: -800, tint: -10, pushPullEv: -0.5 }]) {
+    const look = { ...plain, adjustments: { ...dark, ...adj } };
+    const px = (await photo.pixels(look)).data;
+    assert.ok(diff(px, base).mean > 0.5, `${JSON.stringify(adj)} changes the photo (${diff(px, base).mean})`);
+    const d = diff(px, toRgba8(render(await session.input(look, 'full'))));
+    assert.ok(d.max <= 2, `${JSON.stringify(adj)}: max ${d.max}`);
+  }
+  photo.destroy();
+});
+
 test('a batch of photos renders with grain, at several sizes, without GPU errors', async (t) => {
   if (!gpu) return t.skip('no WebGPU adapter');
   const a = assets(true);

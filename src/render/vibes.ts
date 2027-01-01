@@ -47,6 +47,15 @@ export const VIBE_PRESETS: Record<string, Preset> = {
   flashback_classic_v1: { name: 'Classic V1', enableCa: true, caPixels: 5, softness: 0.3, sharpnessPct: 80, sharpenRadius: 0.5, grainPct: 200, vignettePct: 10, vignetteCurve: 66, bloomPct: 3, lut: 'flashback_classic_v1', baseExposureOffsetV2: 0 },
 };
 
+/** Not a film look: the photo with no LUT, grain or other effects, where only the sliders apply. */
+export const ORIGINAL_ID = 'original';
+
+/** Everything the user can pick, in display order. */
+export const LOOKS: { id: string; name: string }[] = [
+  { id: ORIGINAL_ID, name: 'Original' },
+  ...Object.entries(VIBE_PRESETS).map(([id, p]) => ({ id, name: p.name })),
+];
+
 /** LUT ids -> file names under assets/luts. */
 export const FACTORY_LUTS: Record<string, string> = {
   disposable: 'disposable.cube',

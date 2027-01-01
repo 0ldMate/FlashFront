@@ -8,7 +8,7 @@ import { makeGrainLayer } from '../render/effects';
 import { grainTilesAtScale } from '../render/grain';
 import { makeImg, resizeArea, type Img } from '../render/image';
 import { bakeHalation, spatialScale, type RenderInput } from '../render/pipeline';
-import { defaultAdjustments, defaultVibe, VIBE_PRESETS, vibeFor, type ImageAdjustments, type VibeConfig } from '../render/vibes';
+import { defaultAdjustments, defaultVibe, ORIGINAL_ID, VIBE_PRESETS, vibeFor, type ImageAdjustments, type VibeConfig } from '../render/vibes';
 
 /** What gets saved per photo: the vibe and the sliders. */
 export type Look = { vibeId: string; adjustments: ImageAdjustments };
@@ -63,6 +63,7 @@ export class EditSession {
 
   /** Everything render()/renderGpu() needs for this look at this size. Halation runs on the GPU when given one. */
   async input(look: Look, size: Size, gpu?: GpuRenderer | null): Promise<RenderInput> {
+    if (look.vibeId === ORIGINAL_ID) return { ...this.neutralInput(size), adjustments: look.adjustments };
     const vibe = this.vibe(look.vibeId);
     const base = size === 'full' ? this.full : this.preview;
     const key = `${size}:${look.vibeId}`;

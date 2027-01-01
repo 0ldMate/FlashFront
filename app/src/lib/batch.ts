@@ -1,4 +1,4 @@
-// Bulk developing: many photos to full-size JPEGs in the gallery. While the GPU renders one photo,
+// Bulk developing: many DNGs to JPEGs in the gallery. While the GPU renders one photo,
 // the next DNG is already being read and the previous JPEG is being encoded and saved.
 import { File, Paths } from 'expo-file-system';
 import * as MediaLibrary from 'expo-media-library';

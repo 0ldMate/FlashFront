@@ -7,7 +7,7 @@ export { GpuPhoto, type Pixels } from '../../../src/edit/gpuPhoto';
 export { transferAll } from '../../../src/camera/transfer';
 export { GpuRenderer } from '../../../src/gpu/renderer';
 export { grainTilesFromRgb8 } from '../../../src/render/grain';
-export { VIBE_PRESETS, FACTORY_LUTS, defaultAdjustments, PUSH_PULL_RANGE_EV, type ImageAdjustments } from '../../../src/render/vibes';
+export { LOOKS, FACTORY_LUTS, defaultAdjustments, PUSH_PULL_RANGE_EV, type ImageAdjustments } from '../../../src/render/vibes';
 export { toBase64, fromBase64, toRgba8 } from '../../../src/util/bytes';
 export * from '../../../src/camera/protocol';
 export { CameraHttp, type CameraInfo, type FileEntry } from '../../../src/camera/http';

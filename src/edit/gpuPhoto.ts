@@ -10,7 +10,7 @@ import { grainTilesAtScale } from '../render/grain';
 import { makeImg } from '../render/image';
 import { WORKING_LONG_EDGE } from '../color/matrices';
 import { gains } from '../render/pipeline';
-import { defaultAdjustments, defaultVibe, VIBE_PRESETS, vibeFor, type VibeConfig } from '../render/vibes';
+import { defaultAdjustments, defaultVibe, ORIGINAL_ID, VIBE_PRESETS, vibeFor, type VibeConfig } from '../render/vibes';
 import type { EditAssets, Look } from './session';
 
 type Sized = { base: Frame; scale: number; baked: { vibeId: string; frame: Frame } | null; grain: Frame | null };
@@ -56,9 +56,9 @@ export class GpuPhoto {
   }
 
   /**
-   * Render with a look (null = no look at all) on the GPU, for `gpu.present` or `gpu.readRgba8`.
+   * Render with a look (null = no look and no slider edits) on the GPU, for `gpu.present` or `gpu.readRgba8`.
    * Synchronous, so nothing else can use the renderer half way; call `gpu.release()` when done.
-   * `lut` must be the look's LUT (see `lutFor`).
+   * `lut` must be what `lutFor` gives for the look.
    */
   frame(look: Look | null, lut: Lut3d | null, edge = Infinity): { frame: Frame; preLutEv: number } {
     const s = this.at(edge), gpu = this.gpu;
@@ -84,7 +84,10 @@ export class GpuPhoto {
     return { frame: gpu.renderLutFrame(gpu.gain(s.baked.frame, gain), vibe, s.scale, vibe.enableGrain ? s.grain : null, grainDriver), preLutEv };
   }
 
-  lutFor(look: Look): Promise<Lut3d> { return this.assets.loadLut(vibeFor(knownVibe(look.vibeId)).lut); }
+  /** The look's LUT; null for Original, which has none. */
+  async lutFor(look: Look): Promise<Lut3d | null> {
+    return look.vibeId === ORIGINAL_ID ? null : this.assets.loadLut(vibeFor(knownVibe(look.vibeId)).lut);
+  }
 
   /** Finished 8-bit pixels with a look (null = no look). */
   async pixels(look: Look | null, edge = Infinity): Promise<Pixels> {

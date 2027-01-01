@@ -5,7 +5,7 @@ import { router } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, BackHandler, Text, View } from 'react-native';
 import { developBatch, getSelection, type BatchResult } from '../lib/batch';
-import { VIBE_PRESETS } from '../lib/core';
+import { LOOKS } from '../lib/core';
 import { Button, C, Chip, F, Label, Screen, TopBar, s } from '../lib/ui';
 
 const count = (n: number) => `${n} ${n === 1 ? 'photo' : 'photos'}`;
@@ -65,7 +65,7 @@ export default function Develop() {
             </View>
           )}
           <Text style={s.mono}>
-            {state === 'ready' ? 'Full size JPEGs, saved to your gallery'
+            {state === 'ready' ? 'Developed from the RAW files, saved to your gallery as JPEGs'
               : state === 'running' ? 'Keep the app open until this finishes'
                 : state === 'stopping' ? 'Finishing the current photo'
                   : saved ? `${(seconds / saved).toFixed(1)} s per photo` : 'Nothing was saved'}
@@ -77,14 +77,15 @@ export default function Develop() {
             <Label style={{ marginTop: 8 }}>Look</Label>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
               <Chip title="Each photo's own" on={vibeId === null} onPress={() => setVibeId(null)} />
-              {Object.entries(VIBE_PRESETS).map(([id, p]) => (
-                <Chip key={id} title={p.name} on={vibeId === id} onPress={() => setVibeId(id)} />
+              {LOOKS.map(({ id, name }) => (
+                <Chip key={id} title={name} on={vibeId === id} onPress={() => setVibeId(id)} />
               ))}
             </View>
             <Text style={s.dim}>
               {vibeId === null
                 ? 'Uses the look and sliders you set on each photo. Photos you haven\'t edited get Disposable.'
-                : 'Puts this look on every photo. Exposure and the other sliders you set on a photo are kept.'}
+                : vibeId === 'original' ? 'No film look on any photo. Exposure and the other sliders you set on a photo are kept.'
+                  : 'Puts this look on every photo. Exposure and the other sliders you set on a photo are kept.'}
             </Text>
           </>
         )}

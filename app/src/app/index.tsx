@@ -3,7 +3,7 @@ import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, BackHandler, FlatList, Image, Pressable, Text, View } from 'react-native';
 import { setSelection } from '../lib/batch';
-import { VIBE_PRESETS } from '../lib/core';
+import { LOOKS } from '../lib/core';
 import { cameraJpegFile, deletePhoto, frameLabel, importPicked, listPhotos, noPreviewFile, peekVibe, thumbFile, type Photo } from '../lib/library';
 import { onThumb, quickThumb } from '../lib/thumbs';
 import { Button, C, F, Screen, TopBar, s } from '../lib/ui';
@@ -22,7 +22,7 @@ export default function Library() {
         ...p,
         thumb: t.exists ? `${t.uri}?v=${t.info().modificationTime ?? 0}` : j.exists ? j.uri : null,
         needsPreview: !t.exists && !j.exists && !noPreviewFile(p.name).exists,
-        vibe: v && v in VIBE_PRESETS ? VIBE_PRESETS[v as keyof typeof VIBE_PRESETS].name : null,
+        vibe: LOOKS.find((l) => l.id === v)?.name ?? null,
         frame: frameLabel(p.name),
       };
     }));

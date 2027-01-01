@@ -10,7 +10,7 @@ a Bluetooth remote shutter with a self-timer, photo download over the camera's o
 - **Remote shutter**: fire now, or after 3, 5 or 10 seconds (the countdown runs on the phone).
 - **Download**: new photos, all photos, or "unload" the roll (download everything, then clear the camera so the roll starts again).
 - **Bulk develop**: select any number of photos, pick one look for all of them (or keep each photo's own), and save them all to your gallery.
-- **Edit**: live GPU preview with five looks (Classic V1, Disposable, Point & Shoot, Rangefinder, Monochrome), plus exposure, warmth, tint and push/pull. Hold to compare with the original. Save full-size JPEGs to your gallery.
+- **Edit**: live GPU preview with five looks (Classic V1, Disposable, Point & Shoot, Rangefinder, Monochrome) or **Original** with no film look, plus exposure, warmth, tint and push/pull. Hold to compare with the original. Save JPEGs to your gallery, developed from the RAW at 2072 × 1544 (each 2x2 block of sensor pixels becomes one full-colour pixel).
 - **Roll**: every photo in one grid, multi-select to develop or delete.
 
 > FlashFront is an independent project. It is not made, endorsed or supported by Flashback or
