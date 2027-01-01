@@ -1,5 +1,5 @@
-/** A camera-like DNG: packed 10-bit RGGB, gradients plus noise, and a blown-out patch unless clip is false. */
-export function syntheticDng(W: number, H: number, { clip = true, seed = 1 } = {}): Uint8Array {
+/** `level` gives the raw value (64..1023) at a pixel instead. A camera-like DNG: packed 10-bit RGGB, gradients plus noise, and a blown-out patch unless clip is false. */
+export function syntheticDng(W: number, H: number, { clip = true, seed = 1, level }: { clip?: boolean; seed?: number; level?: (x: number, y: number) => number } = {}): Uint8Array {
   const off = 4096, n = (W * H * 10) / 8;
   const b = new Uint8Array(off + n), dv = new DataView(b.buffer);
   b.set([0x49, 0x49, 42, 0, 8, 0, 0, 0]);
@@ -11,6 +11,7 @@ export function syntheticDng(W: number, H: number, { clip = true, seed = 1 } = {
   let s = seed, o = off;
   const r2 = (W / 12) ** 2;
   const at = (x: number, y: number) => {
+    if (level) return Math.max(0, Math.min(1023, Math.round(level(x, y))));
     s = (Math.imul(s, 1103515245) + 12345) & 0x7fffffff;
     const v = 64 + (x / W) * 500 + (y / H) * 200 + ((s >> 16) & 15);
     // Blow out green and blue but leave some red, so highlight recovery has work to do.

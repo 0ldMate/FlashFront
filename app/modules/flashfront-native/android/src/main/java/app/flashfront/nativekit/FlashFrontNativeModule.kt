@@ -2,6 +2,7 @@ package app.flashfront.nativekit
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.view.WindowManager
@@ -15,9 +16,14 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.URI
 import java.nio.ByteBuffer
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /** The few things JS is too slow for or can't do: JPEG encoding, and keeping Wi-Fi and the screen awake. */
 class FlashFrontNativeModule : Module() {
+  /** Big pictures being put together from strips of rows, by id. */
+  private val pictures = ConcurrentHashMap<Int, Bitmap>()
+  private val nextId = AtomicInteger(1)
   private var wifiLock: WifiManager.WifiLock? = null
 
   override fun definition() = ModuleDefinition {
@@ -26,20 +32,48 @@ class FlashFrontNativeModule : Module() {
     // 8-bit RGBA pixels -> a JPEG file. Runs off the JS thread. ByteArray, because it is copied as the
     // call is made: an ArrayBuffer is only read later, which fails if the JS thread is busy by then.
     AsyncFunction("saveJpeg") { rgba: ByteArray, width: Int, height: Int, quality: Int, uri: String ->
-      if (rgba.size != width * height * 4) {
-        throw CodedException("Expected ${width * height * 4} bytes of pixels, got ${rgba.size}")
-      }
-      val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+      val bitmap = toBitmap(rgba, width, height)
       try {
-        bitmap.setHasAlpha(false)
-        bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(rgba))
-        val ok = BufferedOutputStream(FileOutputStream(File(URI(uri))), 1 shl 16).use {
-          bitmap.compress(Bitmap.CompressFormat.JPEG, quality, it)
-        }
-        if (!ok) throw CodedException("Android couldn't encode the JPEG")
+        compress(bitmap, quality, uri)
       } finally {
         bitmap.recycle()
       }
+    }
+
+    // A full-resolution JPEG, built from strips so the pixels never sit in one huge array:
+    // begin -> addRows (any number) -> finish, or cancel.
+    AsyncFunction("beginPicture") { width: Int, height: Int ->
+      val id = nextId.getAndIncrement()
+      try {
+        pictures[id] = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply { setHasAlpha(false) }
+      } catch (e: OutOfMemoryError) {
+        throw CodedException("Not enough free memory for a full-resolution photo")
+      }
+      id
+    }
+
+    AsyncFunction("addRows") { id: Int, rgba: ByteArray, y: Int, rows: Int ->
+      val picture = pictures[id] ?: throw CodedException("This picture was closed")
+      val strip = toBitmap(rgba, picture.width, rows)
+      try {
+        Canvas(picture).drawBitmap(strip, 0f, y.toFloat(), null)
+      } finally {
+        strip.recycle()
+      }
+    }
+
+    AsyncFunction("finishPicture") { id: Int, quality: Int, uri: String ->
+      val picture = pictures.remove(id) ?: throw CodedException("This picture was closed")
+      try {
+        compress(picture, quality, uri)
+      } finally {
+        picture.recycle()
+      }
+    }
+
+    AsyncFunction("cancelPicture") { id: Int ->
+      pictures.remove(id)?.recycle()
+      Unit
     }
 
     // Stop the phone's Wi-Fi radio from napping between packets while photos come over.
@@ -68,7 +102,27 @@ class FlashFrontNativeModule : Module() {
       Unit
     }.runOnQueue(Queues.MAIN)
 
-    OnDestroy { releaseWifi() }
+    OnDestroy {
+      releaseWifi()
+      pictures.clear() // not recycled by hand: an encode may still be using one
+    }
+  }
+
+  private fun toBitmap(rgba: ByteArray, width: Int, height: Int): Bitmap {
+    if (rgba.size != width * height * 4) {
+      throw CodedException("Expected ${width * height * 4} bytes of pixels, got ${rgba.size}")
+    }
+    return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
+      setHasAlpha(false)
+      copyPixelsFromBuffer(ByteBuffer.wrap(rgba))
+    }
+  }
+
+  private fun compress(bitmap: Bitmap, quality: Int, uri: String) {
+    val ok = BufferedOutputStream(FileOutputStream(File(URI(uri))), 1 shl 16).use {
+      bitmap.compress(Bitmap.CompressFormat.JPEG, quality, it)
+    }
+    if (!ok) throw CodedException("Android couldn't encode the JPEG")
   }
 
   private fun releaseWifi() {

@@ -10,7 +10,7 @@ a Bluetooth remote shutter with a self-timer, photo download over the camera's o
 - **Remote shutter**: fire now, or after 3, 5 or 10 seconds (the countdown runs on the phone).
 - **Download**: new photos, all photos, or "unload" the roll (download everything, then clear the camera so the roll starts again).
 - **Bulk develop**: select any number of photos, pick one look for all of them (or keep each photo's own), and save them all to your gallery.
-- **Edit**: live GPU preview with five looks (Classic V1, Disposable, Point & Shoot, Rangefinder, Monochrome) or **Original** with no film look, plus exposure, warmth, tint and push/pull. Hold to compare with the original. Save JPEGs to your gallery, developed from the RAW at 2072 × 1544 (each 2x2 block of sensor pixels becomes one full-colour pixel).
+- **Edit**: live GPU preview with five looks (Classic V1, Disposable, Point & Shoot, Rangefinder, Monochrome) or **Original** with no film look, plus exposure, warmth, tint and push/pull. Hold to compare with the original. Save JPEGs developed from the RAW to your gallery, at 2072 × 1544 (each 2x2 block of sensor pixels becomes one full-colour pixel) or at the sensor's full 4144 × 3088.
 - **Roll**: every photo in one grid, multi-select to develop or delete.
 
 > FlashFront is an independent project. It is not made, endorsed or supported by Flashback or
@@ -83,7 +83,7 @@ The release build is signed with the debug key unless `FLASHFRONT_KEYSTORE` poin
 ## Status
 Checked on a real ONE35 V2: Bluetooth connect, the remote shutter and self-timer, joining the
 camera's Wi-Fi, listing and downloading photos, switching back to shooting, and editing (0.1.0).
-Not yet checked on a phone: 0.2.0's GPU develop, bulk developing and parallel downloads.
+Not yet checked on a phone: GPU develop, bulk developing, parallel downloads (0.2.0), and full-resolution export (0.3.0).
 
 ## Licence
 GPL-3.0, like LoFi Logic's editor it builds on. See [LICENSE](LICENSE). Fonts: Inter and JetBrains

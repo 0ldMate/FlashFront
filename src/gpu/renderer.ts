@@ -17,6 +17,15 @@ import { SHADERS } from './shaders.generated';
 /** Raw level (0..1) from which a channel counts as clipped, as in recoverHighlights. */
 const HIGHLIGHT_CLIP = 0.95;
 
+const rawScale = (cfa: CfaImage) => 1 / ((cfa.whiteLevel ?? SENSOR_WHITE) - SENSOR_BLACK);
+
+/** ACEScg luminance (AP1 Y) of white-balanced raw RGB, kept positive. */
+const RAW_LUMINANCE = [0, 1, 2].map((c) => Math.max(0.02,
+  0.2722287 * FM1_WB_TO_ACESCG[c] + 0.6740818 * FM1_WB_TO_ACESCG[3 + c] + 0.0536895 * FM1_WB_TO_ACESCG[6 + c]));
+
+/** Rows at each edge of a strip that `lutStage` can't get right (CA shift, softness and sharpening radii). */
+export const STRIP_MARGIN = 32;
+
 /** Whether `develop` can read this strip: the camera's packed 10-bit layout. */
 export const canDevelop = (cfa: CfaImage): boolean =>
   cfa.bitsPerSample === 10 && cfa.width % 4 === 0 && cfa.height % 2 === 0
@@ -53,7 +62,13 @@ const TABLE: [string, Spec, [string, string][]][] = [
   ['grain_layer.wgsl', 'RRSU', [['grainLayer', 'main']]],
   ['neutral.wgsl', 'TRSU', [['neutral', 'main']]],
   ['pack8.wgsl', 'TWU', [['pack8', 'main']]],
+  ['full_detail.wgsl', 'RTTSU', [['fullDetail', 'main']]],
+  ['ca_strip.wgsl', 'TSU', [['caStrip', 'main']]],
+  ['grain_strip.wgsl', 'RRSU', [['grainStrip', 'main']]],
 ];
+
+/** Where a strip of rows sits in the whole image. */
+export type Strip = { y0: number; height: number };
 
 /** A texture plus its size. */
 export type Frame = { tex: GPUTexture; width: number; height: number };
@@ -342,15 +357,27 @@ export class GpuRenderer {
    * disposable: an unkept input is freed as soon as it has been used.
    */
   renderLutFrame(gained: Img | Frame, v: VibeConfig, spatialScale: number, grainLayer: Img | Frame | null, grainDriver: number): Frame {
-    if (!this.lutBuf) throw new Error('No LUT loaded');
-    const lutBuf = this.lutBuf;
-    let f = 'tex' in gained ? gained : this.upload(gained);
+    return this.lutStage(this.linearStage('tex' in gained ? gained : this.upload(gained), v), v, spatialScale, grainLayer, grainDriver);
+  }
+
+  /** The first half of the chain, in linear light: vignette -> bloom -> CNR. Frees `f` if it isn't kept. */
+  linearStage(f: Frame, v: VibeConfig): Frame {
     if (v.enableVignette && v.vignetteStrengthPct > 0)
       f = this.step(f, (x) => this.simple('vignette', x, Math.min(1, pct(v.vignetteStrengthPct)), vignetteColorPctToShift(v.vignetteColorPct), vignetteCurveToPower(v.vignetteCurve)));
     if (v.enableBloom && v.bloomStrengthPct > 0)
       f = this.step(f, (x) => this.bloom(x, pct(v.bloomStrengthPct), stopsAboveMidGreyToAcescct(v.bloomThresholdStops)));
     if (v.enableCnr && (v.cnrAmountPct > 0 || v.cnrDespikePct > 0))
       f = this.step(f, (x) => this.cnr(x, v.cnrAmountPct > 0 ? cnrPctToSigma(v.cnrAmountPct) : 0, cnrDespikeThresholds(v.cnrDespikePct, v.cnrDespikeBiasPct)));
+    return f;
+  }
+
+  /**
+   * The second half: ACEScct -> LUT -> the display-referred effects. With `strip`, `f` is that strip of
+   * rows of a taller image (give it STRIP_MARGIN extra rows on each side, which come out wrong).
+   */
+  lutStage(f: Frame, v: VibeConfig, spatialScale: number, grainLayer: Img | Frame | null, grainDriver: number, strip?: Strip): Frame {
+    if (!this.lutBuf) throw new Error('No LUT loaded');
+    const lutBuf = this.lutBuf;
     f = this.step(f, (x) => this.simple('encode', x));
     f = this.step(f, (x) => {
       const out = this.tex(x.width, x.height);
@@ -362,7 +389,12 @@ export class GpuRenderer {
       return out;
     });
     if (v.enableChromaticAberration && v.caPixels > 0)
-      f = this.step(f, (x) => this.simple('ca', x, caPixelsToScale(v.caPixels * spatialScale, Math.max(x.width, x.height)), 16));
+      f = this.step(f, (x) => {
+        const scale = caPixelsToScale(v.caPixels * spatialScale, Math.max(x.width, strip?.height ?? x.height));
+        return strip ? this.simple('caStrip', x, scale, 16, strip.y0, strip.height) : this.simple('ca', x, scale, 16);
+      });
+    // Edge softness needs the distance from the image centre; no preset uses it, so strips don't support it.
+    if (strip && v.enableEdgeSoftness) throw new Error('Edge softness is not supported at full resolution');
     if (v.enableEdgeSoftness && v.edgeSoftnessStrengthPct > 0 && v.edgeSoftnessSigma > 0)
       f = this.step(f, (x) => this.edgeSoftness(x, v.edgeSoftnessSigma * spatialScale, pct(v.edgeSoftnessStrengthPct), pct(v.edgeSoftnessStartPct)));
     if (v.enableSoftness && v.softnessSigma > 0) f = this.step(f, (x) => this.blur(x, v.softnessSigma * spatialScale));
@@ -400,17 +432,11 @@ export class GpuRenderer {
    */
   develop(cfa: CfaImage): Frame {
     const w = cfa.width >> 1, h = cfa.height >> 1;
-    const bytes = (cfa.width * cfa.height * 5) / 4;
-    const size = Math.ceil(bytes / 4) * 4;
-    const raw = this.device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    const raw = this.rawBuffer(cfa);
     this.live.push(raw);
-    let src = cfa.data.subarray(0, bytes);
-    if (size !== bytes) { const p = new Uint8Array(size); p.set(src); src = p; }
-    this.device.queue.writeBuffer(raw, 0, src as Uint8Array<ArrayBuffer>);
-
     const clip = HIGHLIGHT_CLIP;
     const binned = this.tex(w, h);
-    this.run('rawBin', [raw, binned.tex, this.uniform(cfa.width, SENSOR_BLACK, 1 / ((cfa.whiteLevel ?? SENSOR_WHITE) - SENSOR_BLACK), clip, ...cfa.cfaPattern)], w, h);
+    this.run('rawBin', [raw, binned.tex, this.uniform(cfa.width, SENSOR_BLACK, rawScale(cfa), clip, ...cfa.cfaPattern)], w, h);
     const near = this.step(this.simple('rawDilate', binned, 1, 0), (f) => this.simple('rawDilate', f, 0, 1));
     const parts = this.device.createBuffer({ size: (h + 1) * 32, usage: GPUBufferUsage.STORAGE });
     this.live.push(parts);
@@ -423,6 +449,28 @@ export class GpuRenderer {
     this.run('rawFinish', [binned.tex, parts, out.tex, this.uniform(m[0], m[1], m[2], 0, m[3], m[4], m[5], 0, m[6], m[7], m[8], 0, clip)], w, h);
     this.free(binned);
     return out;
+  }
+
+  /** The packed CFA strip on the GPU. The caller destroys it. */
+  rawBuffer(cfa: CfaImage): GPUBuffer {
+    const bytes = (cfa.width * cfa.height * 5) / 4;
+    const size = Math.ceil(bytes / 4) * 4;
+    const raw = this.device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    let src = cfa.data.subarray(0, bytes);
+    if (size !== bytes) { const p = new Uint8Array(size); p.set(src); src = p; }
+    this.device.queue.writeBuffer(raw, 0, src as Uint8Array<ArrayBuffer>);
+    return raw;
+  }
+
+  /**
+   * Rows [y0, y0 + rows) of the full-resolution linear image: `done` (half size, effects applied) plus
+   * the RAW's fine detail on top of `base` (half size, before the effects).
+   */
+  fullDetail(cfa: CfaImage, raw: GPUBuffer, base: Frame, done: Frame, y0: number, rows: number): Frame {
+    const dst = this.tex(cfa.width, rows);
+    this.run('fullDetail', [raw, base.tex, done.tex, dst.tex,
+      this.uniform(cfa.width, SENSOR_BLACK, rawScale(cfa), y0, ...cfa.cfaPattern, ...RAW_LUMINANCE)], dst.width, rows);
+    return dst;
   }
 
   /** Area-weighted downscale. */
@@ -445,24 +493,50 @@ export class GpuRenderer {
 
   /** A random grain layer. `tiles(scale)` is only called the first time a scale is used. */
   grainLayerFrame(width: number, height: number, spatialScale: number, tiles: (scale: number) => Img[], random: () => number = Math.random): Frame | null {
+    const t = this.grainTiles(spatialScale, () => tiles(spatialScale));
+    if (!t) return null;
+    const cols = Math.ceil(width / t.tw), rows = Math.ceil(height / t.th);
+    const cb = this.cells(cols * rows, t.n, random);
+    this.live.push(cb);
+    const dst = this.tex(width, height);
+    this.run('grainLayer', [t.buf, cb, dst.tex, this.uniform(t.tw, t.th, cols)], width, height);
+    return dst;
+  }
+
+  private grainTiles(spatialScale: number, tiles: () => Img[]) {
     let t = this.tileBufs.get(spatialScale);
     if (!t) {
-      const imgs = tiles(spatialScale);
+      const imgs = tiles();
       if (!imgs.length) return null;
       const len = imgs[0].data.length, all = new Float32Array(len * imgs.length);
       imgs.forEach((im, i) => all.set(im.data, i * len));
       t = { buf: this.storage(all, true), tw: imgs[0].width, th: imgs[0].height, n: imgs.length };
       this.tileBufs.set(spatialScale, t);
     }
-    const cols = Math.ceil(width / t.tw), rows = Math.ceil(height / t.th);
-    const cells = new Uint32Array(cols * rows);
-    for (let i = 0; i < cells.length; i++) cells[i] = Math.floor(random() * t.n) | (random() > 0.5 ? 256 : 0) | (random() > 0.5 ? 512 : 0);
-    const cb = this.device.createBuffer({ size: cells.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-    this.device.queue.writeBuffer(cb, 0, cells);
-    this.live.push(cb);
-    const dst = this.tex(width, height);
-    this.run('grainLayer', [t.buf, cb, dst.tex, this.uniform(t.tw, t.th, cols)], width, height);
+    return t;
+  }
+
+  /** Random tile choices for a whole enlarged image's grain; the caller destroys the buffer. */
+  grainCells(width: number, height: number, zoom: number, tiles: () => Img[], random: () => number = Math.random): { cells: GPUBuffer; columns: number } | null {
+    const t = this.grainTiles(1, tiles);
+    if (!t) return null;
+    const columns = Math.ceil(width / Math.round(t.tw * zoom)), rows = Math.ceil(height / Math.round(t.th * zoom));
+    return { cells: this.cells(columns * rows, t.n, random), columns };
+  }
+
+  grainStrip(g: { cells: GPUBuffer; columns: number }, width: number, rows: number, y0: number, zoom: number, tiles: () => Img[]): Frame {
+    const t = this.grainTiles(1, tiles)!;
+    const dst = this.tex(width, rows);
+    this.run('grainStrip', [t.buf, g.cells, dst.tex, this.uniform(t.tw, t.th, g.columns, y0, zoom)], width, rows);
     return dst;
+  }
+
+  private cells(count: number, tiles: number, random: () => number): GPUBuffer {
+    const cells = new Uint32Array(count);
+    for (let i = 0; i < count; i++) cells[i] = Math.floor(random() * tiles) | (random() > 0.5 ? 256 : 0) | (random() > 0.5 ? 512 : 0);
+    const buf = this.device.createBuffer({ size: cells.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    this.device.queue.writeBuffer(buf, 0, cells);
+    return buf;
   }
 
   private curveBuf: GPUBuffer | null = null;
@@ -478,14 +552,14 @@ export class GpuRenderer {
   }
 
   /**
-   * A rendered frame as 8-bit RGBA, with the post-gain and clip applied. All GPU work is submitted
+   * A rendered frame (or `rows` of it after the first `skip`) as 8-bit RGBA, with the post-gain and clip applied. All GPU work is submitted
    * before this returns its promise, so the caller may `release()` straight away.
    */
-  readRgba8(f: Frame, preLutEv = 0): Promise<Uint8Array> {
-    const size = f.width * f.height * 4;
+  readRgba8(f: Frame, preLutEv = 0, skip = 0, rows = f.height - skip): Promise<Uint8Array> {
+    const size = f.width * rows * 4;
     const packed = this.device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
     this.live.push(packed);
-    this.run('pack8', [f.tex, packed, this.uniform(2 ** -preLutEv)], f.width, f.height);
+    this.run('pack8', [f.tex, packed, this.uniform(2 ** -preLutEv, skip, rows)], f.width, rows);
     const out = this.device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
     const enc = this.device.createCommandEncoder();
     enc.copyBufferToBuffer(packed, 0, out, 0, size);

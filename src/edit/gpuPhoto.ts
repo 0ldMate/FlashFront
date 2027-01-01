@@ -3,9 +3,9 @@
 // and the reference the tests compare against.
 
 import type { Lut3d } from '../color/lut';
-import { canDevelop, type Frame, type GpuRenderer } from '../gpu/renderer';
+import { canDevelop, STRIP_MARGIN, type Frame, type GpuRenderer } from '../gpu/renderer';
 import { developDng, type DevelopResult } from '../raw/develop';
-import { findCfa, readDngInfo, TiffReader } from '../raw/tiff';
+import { findCfa, readDngInfo, TiffReader, type CfaImage } from '../raw/tiff';
 import { grainTilesAtScale } from '../render/grain';
 import { makeImg } from '../render/image';
 import { WORKING_LONG_EDGE } from '../color/matrices';
@@ -21,7 +21,8 @@ export class GpuPhoto {
   private gone = false;
 
   private constructor(private readonly gpu: GpuRenderer, private readonly full: Frame,
-    private readonly assets: EditAssets, private readonly exposureSeconds?: number) {}
+    private readonly assets: EditAssets, private readonly exposureSeconds?: number,
+    private readonly cfa: CfaImage | null = null) {}
 
   /** Develop a DNG. Layouts the shaders don't read (not the camera's) are developed on the CPU and uploaded. */
   static fromDng(gpu: GpuRenderer, bytes: Uint8Array, assets: EditAssets): GpuPhoto {
@@ -30,7 +31,7 @@ export class GpuPhoto {
     if (!cfa) throw new Error('No CFA image in this DNG');
     if (!canDevelop(cfa)) return GpuPhoto.fromDeveloped(gpu, developDng(bytes), assets);
     try {
-      return new GpuPhoto(gpu, gpu.keep(gpu.develop(cfa)), assets, readDngInfo(r).exposureSeconds);
+      return new GpuPhoto(gpu, gpu.keep(gpu.develop(cfa)), assets, readDngInfo(r).exposureSeconds, cfa);
     } finally {
       gpu.release();
     }
@@ -63,9 +64,7 @@ export class GpuPhoto {
   frame(look: Look | null, lut: Lut3d | null, edge = Infinity): { frame: Frame; preLutEv: number } {
     const s = this.at(edge), gpu = this.gpu;
     if (!look || !lut) {
-      const v = defaultVibe();
-      for (const k of Object.keys(v) as (keyof VibeConfig)[]) if (k.startsWith('enable')) (v as Record<string, unknown>)[k] = false;
-      const g = gains({ vibe: v, adjustments: look?.adjustments ?? defaultAdjustments() });
+      const g = gains({ vibe: noEffects(), adjustments: look?.adjustments ?? defaultAdjustments() });
       return { frame: gpu.neutral(gpu.gain(s.base, g.gain)), preLutEv: g.preLutEv };
     }
     const vibeId = knownVibe(look.vibeId), vibe = vibeFor(vibeId);
@@ -103,6 +102,72 @@ export class GpuPhoto {
     return { width, height, data: await px };
   }
 
+  /** The size `fullPixels` renders at, or null when this file's RAW layout only supports the standard size. */
+  get fullSize(): { width: number; height: number } | null {
+    return this.cfa && { width: this.cfa.width, height: this.cfa.height };
+  }
+
+  /**
+   * Render at the sensor's full resolution, delivering finished 8-bit RGBA rows from top to bottom. A
+   * whole 13 MP frame would not fit in a phone's GPU memory, so the linear effects run at half size and
+   * the rest in strips. Other renders may run between strips.
+   */
+  async fullPixels(look: Look, onRows: (rgba: Uint8Array, y: number, rows: number) => Promise<void>, stripRows = 704): Promise<void> {
+    const cfa = this.cfa;
+    if (!cfa) throw new Error('This file can only be exported at the standard size');
+    if (this.gone) throw new Error('This photo was closed');
+    const gpu = this.gpu, lut = await this.lutFor(look);
+    const tiles = () => this.assets.grainTiles;
+    const vibe = lut ? vibeFor(knownVibe(look.vibeId)) : noEffects();
+    const { gain, preLutEv, grainDriver } = gains({ vibe, adjustments: look.adjustments, exposureSeconds: this.exposureSeconds });
+    const half = Math.max(this.full.width, this.full.height) / WORKING_LONG_EDGE;
+    const scale = half * 2;
+
+    const mine: { destroy(): void }[] = [];
+    try {
+      let base: Frame, done: Frame, raw: GPUBuffer, grain: ReturnType<GpuRenderer['grainCells']> = null;
+      try {
+        base = gpu.keep(gpu.gain(this.full, gain));
+        mine.push(base.tex);
+        done = base;
+        if (lut) {
+          // Reuse the editor's halation when it's there; otherwise a temporary one.
+          const cached = this.sizes.get(Math.max(this.full.width, this.full.height))?.baked;
+          const lit = cached?.vibeId === knownVibe(look.vibeId) ? cached.frame : gpu.bakeHalationFrame(this.full, vibe, half);
+          done = gpu.keep(gpu.linearStage(gpu.gain(lit, gain), vibe));
+          mine.push(done.tex);
+          if (vibe.enableGrain) grain = gpu.grainCells(cfa.width, cfa.height, scale, tiles);
+          if (grain) mine.push(grain.cells);
+        }
+        raw = gpu.rawBuffer(cfa);
+        mine.push(raw);
+      } finally {
+        gpu.release();
+      }
+
+      for (let y = 0; y < cfa.height; y += stripRows) {
+        const rows = Math.min(stripRows, cfa.height - y);
+        const y0 = Math.max(0, y - STRIP_MARGIN), y1 = Math.min(cfa.height, y + rows + STRIP_MARGIN);
+        let px: Promise<Uint8Array>;
+        try {
+          const linear = gpu.fullDetail(cfa, raw, base, done, y0, y1 - y0);
+          let out: Frame;
+          if (lut) {
+            gpu.setLut(lut);
+            const g = grain && gpu.grainStrip(grain, cfa.width, y1 - y0, y0, scale, tiles);
+            out = gpu.lutStage(linear, vibe, scale, g, grainDriver, { y0, height: cfa.height });
+          } else out = gpu.neutral(linear);
+          px = gpu.readRgba8(out, preLutEv, y - y0, rows);
+        } finally {
+          gpu.release();
+        }
+        await onRows(await px, y, rows);
+      }
+    } finally {
+      for (const m of mine) m.destroy();
+    }
+  }
+
   /** Free everything cached for one size (not the developed photo itself). */
   private drop(key: number, s: Sized) {
     if (s.baked && s.baked.frame !== s.base) this.gpu.destroyFrame(s.baked.frame);
@@ -122,6 +187,13 @@ export class GpuPhoto {
     this.gpu.destroyFrame(this.full);
     this.gone = true;
   }
+}
+
+/** The settings of a photo with no look: every effect off. */
+function noEffects(): VibeConfig {
+  const v = defaultVibe();
+  for (const k of Object.keys(v) as (keyof VibeConfig)[]) if (k.startsWith('enable')) (v as Record<string, unknown>)[k] = false;
+  return v;
 }
 
 const knownVibe = (id: string) => (id in VIBE_PRESETS ? id : 'disposable') as keyof typeof VIBE_PRESETS;

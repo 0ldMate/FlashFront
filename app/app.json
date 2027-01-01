@@ -3,7 +3,7 @@
     "name": "FlashFront",
     "slug": "flashfront",
     "scheme": "flashfront",
-    "version": "0.2.1",
+    "version": "0.3.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",

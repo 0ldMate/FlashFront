@@ -5,7 +5,7 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Image, Pressable, ScrollView, Text, View } from 'react-native';
 import { Canvas, useCanvasRef, type RNCanvasContext } from 'react-native-webgpu';
-import { exportTitle, saveToGallery } from '../../lib/batch';
+import { EXPORT_SIZES, exportTitle, renderExport, saveToGallery, type ExportSize } from '../../lib/batch';
 import { defaultAdjustments, GpuPhoto, LOOKS, PUSH_PULL_RANGE_EV, type ImageAdjustments, type Look } from '../../lib/core';
 import { editAssets, useGpu } from '../../lib/gpu';
 import { writeThumb } from '../../lib/thumbs';
@@ -19,6 +19,8 @@ const SLIDERS: { key: keyof ImageAdjustments; label: string; min: number; max: n
   { key: 'pushPullEv', label: 'Push / pull', min: -PUSH_PULL_RANGE_EV, max: PUSH_PULL_RANGE_EV, step: 0.1, fmt: (v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)} EV` },
 ];
 
+/** Kept between photos while the app is open. */
+let lastSize: ExportSize = 'standard';
 const PREVIEW_LONG_EDGE = 1200;
 const yieldToUi = () => new Promise((r) => setTimeout(r, 30));
 
@@ -32,6 +34,7 @@ export default function Edit() {
   const [status, setStatus] = useState<string | null>('Developing');
   const [error, setError] = useState<string | null>(null);
   const gpu = useGpu((e) => { setError(e.message); setStatus(null); });
+  const [size, setSize] = useState<ExportSize>(lastSize);
   const [comparing, setComparing] = useState(false);
   /** What "before" shows: the camera's own JPEG when there is one, else the photo with no look. */
   const [beforeKind, setBeforeKind] = useState<'camera' | 'unedited'>('camera');
@@ -150,12 +153,13 @@ export default function Edit() {
     try {
       const perm = await MediaLibrary.requestPermissionsAsync(true);
       if (!perm.granted) { Alert.alert('No access to photos', 'Allow saving to photos to export.'); return; }
-      setStatus('Developing from the RAW');
+      const full = size === 'full' && !!photo.fullSize;
+      setStatus(full ? 'Developing at full resolution' : 'Developing from the RAW');
       await yieldToUi();
-      const px = await photo.pixels(look);
+      const encode = await renderExport(photo, look, size);
       photo.releaseFull();
       setStatus('Saving');
-      await saveToGallery(px, exportTitle(name, look));
+      await saveToGallery(encode, exportTitle(name, look, full));
       Alert.alert('Saved', 'The photo is in your gallery.');
     } catch (e) {
       Alert.alert('Export failed', String((e as Error).message ?? e));
@@ -238,6 +242,16 @@ export default function Edit() {
               <View style={[s.row, { gap: 8 }]}>
                 <Chip title="Camera JPEG" on={beforeKind === 'camera'} style={{ flex: 1 }} onPress={() => setBeforeKind('camera')} />
                 <Chip title="No look" on={beforeKind === 'unedited'} style={{ flex: 1 }} onPress={() => setBeforeKind('unedited')} />
+              </View>
+            </View>
+          )}
+          {photo?.fullSize && (
+            <View style={{ gap: 8 }}>
+              <Label>Export size</Label>
+              <View style={[s.row, { gap: 8 }]}>
+                {EXPORT_SIZES.map((z) => (
+                  <Chip key={z.id} title={z.name} on={size === z.id} style={{ flex: 1 }} onPress={() => { lastSize = z.id; setSize(z.id); }} />
+                ))}
               </View>
             </View>
           )}

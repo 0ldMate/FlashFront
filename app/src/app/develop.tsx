@@ -4,7 +4,7 @@ import * as MediaLibrary from 'expo-media-library';
 import { router } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, BackHandler, Text, View } from 'react-native';
-import { developBatch, getSelection, type BatchResult } from '../lib/batch';
+import { developBatch, EXPORT_SIZES, getSelection, type BatchResult, type ExportSize } from '../lib/batch';
 import { LOOKS } from '../lib/core';
 import { Button, C, Chip, F, Label, Screen, TopBar, s } from '../lib/ui';
 
@@ -13,6 +13,7 @@ const count = (n: number) => `${n} ${n === 1 ? 'photo' : 'photos'}`;
 export default function Develop() {
   const [names, setNames] = useState(getSelection);
   const [vibeId, setVibeId] = useState<string | null>(null); // null = each photo's own look
+  const [size, setSize] = useState<ExportSize>('standard');
   const [progress, setProgress] = useState<BatchResult | null>(null);
   const [state, setState] = useState<'ready' | 'running' | 'stopping' | 'done'>('ready');
   const [seconds, setSeconds] = useState(0);
@@ -34,11 +35,11 @@ export default function Develop() {
     if (!perm?.granted) { Alert.alert('No access to photos', 'Allow saving to photos to develop.'); return; }
     stop.current = false;
     setNames(list);
-    setProgress({ saved: [], failed: [] });
+    setProgress({ saved: [], failed: [], standardOnly: 0 });
     setState('running');
     const t0 = Date.now();
     try {
-      setProgress(await developBatch(list, vibeId, { onProgress: setProgress, cancelled: () => stop.current }));
+      setProgress(await developBatch(list, vibeId, size, { onProgress: setProgress, cancelled: () => stop.current }));
     } catch (e) {
       Alert.alert('Developing stopped', String((e as Error).message ?? e));
     }
@@ -87,9 +88,19 @@ export default function Develop() {
                 : vibeId === 'original' ? 'No film look on any photo. Exposure and the other sliders you set on a photo are kept.'
                   : 'Puts this look on every photo. Exposure and the other sliders you set on a photo are kept.'}
             </Text>
+            <Label style={{ marginTop: 8 }}>Size</Label>
+            <View style={[s.row, { gap: 8 }]}>
+              {EXPORT_SIZES.map((z) => (
+                <Chip key={z.id} title={z.name} on={size === z.id} style={{ flex: 1 }} onPress={() => setSize(z.id)} />
+              ))}
+            </View>
+            <Text style={s.dim}>{size === 'full' ? 'Finer detail from every sensor pixel. Slower, and the files are several times bigger.' : 'Quick, and plenty for sharing.'}</Text>
           </>
         )}
 
+        {state === 'done' && !!progress?.standardOnly && (
+          <Text style={s.dim}>{count(progress.standardOnly)} could only be saved at the standard size, because of how the DNG stores its RAW data.</Text>
+        )}
         {failed > 0 && (
           <View style={[s.panel, { borderColor: C.accBorder, gap: 6 }]}>
             <Text style={s.err}>{count(failed)} couldn't be developed</Text>
