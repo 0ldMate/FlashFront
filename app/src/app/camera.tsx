@@ -1,9 +1,11 @@
+import { router } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { CameraLink, requestPermissions, scan, type CameraShot, type FoundCamera } from '../lib/camera';
 import { Shutter } from '../lib/CameraControls';
-import { MODELS } from '../lib/core';
-import { cameraJpegFile, downloadedSet, freeName, markDownloaded, photoFile } from '../lib/library';
+import { setSelection } from '../lib/batch';
+import { MODELS, transferAll } from '../lib/core';
+import { cameraJpegFile, downloadedMap, freeName, markDownloaded, photoFile, photoIsComplete, savedLanes, saveLanes } from '../lib/library';
 import { Button, C, F, Label, Screen, TopBar, s } from '../lib/ui';
 
 type Phase =
@@ -11,7 +13,9 @@ type Phase =
   | { k: 'busy'; msg: string }
   | { k: 'network' }
   | { k: 'files'; all: CameraShot[]; fresh: CameraShot[] }
-  | { k: 'download'; done: number; total: number; current: string };
+  | { k: 'download'; done: number; total: number; title: string; note: string };
+
+const timeLeft = (s: number) => (s >= 60 ? `${Math.floor(s / 60)} min ${Math.round(s % 60)} s` : `${Math.ceil(s)} s`);
 
 export default function Camera() {
   const [phase, setPhase] = useState<Phase>({ k: 'scan' });
@@ -24,6 +28,8 @@ export default function Camera() {
   /** What we know about the roll: read over Wi-Fi, then counted down as the app fires the shutter. */
   const [roll, setRoll] = useState<{ length?: number; film?: string; onCamera: number; estimated: boolean } | null>(null);
   const cancelled = useRef(false);
+  /** Photos brought over on this screen and not yet sent to Develop. */
+  const [freshNames, setFreshNames] = useState<string[]>([]);
 
   // Scan while on the scan phase.
   useEffect(() => {
@@ -65,7 +71,7 @@ export default function Camera() {
     const all = await l.listPhotos();
     const params = await l.shootingParams().catch(() => null);
     setRoll({ length: params?.length, film: params?.film_type_name, onCamera: all.length, estimated: false });
-    const have = await downloadedSet();
+    const have = await downloadedMap();
     setPhase({ k: 'files', all, fresh: all.filter((p) => !have.has(p.dng)) });
   };
 
@@ -79,37 +85,65 @@ export default function Camera() {
     } catch (e) { fail(e); }
   };
 
-  const onDownload = async (shots: CameraShot[]) => {
-    const l = link.current!;
-    const have = await downloadedSet();
+  /**
+   * Bring `shots` over, as fast as the camera allows, and record each one. Returns the local names of
+   * the new photos and what failed.
+   */
+  const transfer = async (l: CameraLink, wanted: CameraShot[], have: Map<string, string>) => {
+    const names: string[] = [];
+    // Leave out what is already here, so the speed measurement only sees real downloads.
+    const shots = wanted.filter((p) => {
+      const n = have.get(p.dng);
+      return !n || !photoFile(n).exists || (!!p.jpg && !cameraJpegFile(n).exists);
+    });
+    if (!shots.length) return { names, failed: [] };
+    const reserved = new Set<string>();
+    const total = shots.length;
+    setPhase({ k: 'download', done: 0, total, title: 'Transferring', note: 'Starting' });
+    const restore = await l.boostTransfer();
     try {
-      for (let i = 0; i < shots.length && !cancelled.current; i++) {
-        const p = shots[i];
-        setPhase({ k: 'download', done: i, total: shots.length, current: p.dng });
-        const base = p.dng.split('/').pop()!;
-        // Downloaded before (e.g. by an older version without the JPEG): keep the DNG, just add the JPEG.
-        const again = have.has(p.dng) && photoFile(base).exists;
-        const name = again ? base : freeName(base);
-        if (!again) await l.download(p.dng, photoFile(name));
-        else if (!p.jpg || cameraJpegFile(name).exists) continue;
-        // The camera's own JPEG, to compare edits against.
-        if (p.jpg) await l.download(p.jpg, cameraJpegFile(name)).catch(() => {});
-        have.add(p.dng);
-        markDownloaded(have);
-      }
-      await listFiles();
-    } catch (e) { fail(e); }
+      const r = await transferAll(shots, {
+        lanes: savedLanes(),
+        cancelled: () => cancelled.current,
+        fetch: async (p) => {
+          const known = have.get(p.dng);
+          let name = known && photoFile(known).exists ? known : null;
+          let size = 0;
+          if (!name) {
+            const fresh = freeName(p.dng.split('/').pop()!, reserved);
+            reserved.add(fresh);
+            try { size = await l.download(p.dng, photoFile(fresh)); } finally { reserved.delete(fresh); }
+            name = fresh;
+            names.push(name);
+            have.set(p.dng, name);
+            markDownloaded(have);
+          }
+          // The camera's own JPEG, to compare edits against.
+          if (p.jpg && !cameraJpegFile(name).exists) size += await l.download(p.jpg, cameraJpegFile(name)).catch(() => 0);
+          return size;
+        },
+        onDone: (p, g) => setPhase({
+          k: 'download', done: g.done, total, title: 'Transferring',
+          note: g.bytes ? `${(g.bytesPerSecond / 1e6).toFixed(1)} MB/s${g.done < total ? ` · ${timeLeft((g.bytes / g.done) * (total - g.done) / g.bytesPerSecond)} left` : ''}` : p.dng,
+        }),
+      });
+      if (r.known) saveLanes(r.lanes);
+      return { names, failed: r.failed };
+    } finally {
+      restore();
+    }
   };
 
-  /** Download one shot (DNG, plus the camera's JPEG when there is one) and record it. Returns the local name. */
-  const fetchShot = async (l: CameraLink, p: CameraShot): Promise<string> => {
-    const name = freeName(p.dng.split('/').pop()!);
-    await l.download(p.dng, photoFile(name));
-    if (p.jpg) await l.download(p.jpg, cameraJpegFile(name)).catch(() => {});
-    const have = await downloadedSet();
-    have.add(p.dng);
-    markDownloaded(have);
-    return name;
+  const onDownload = async (shots: CameraShot[]) => {
+    try {
+      const { names, failed } = await transfer(link.current!, shots, await downloadedMap());
+      if (cancelled.current) return;
+      if (names.length) setFreshNames((f) => [...f, ...names]);
+      // Nothing came through at all: the connection is gone, so start again from the scan.
+      if (failed.length && !names.length) { fail(failed[0].error); return; }
+      await listFiles();
+      if (failed.length) Alert.alert(`${failed.length} ${failed.length === 1 ? 'photo' : 'photos'} didn't download`, `They are still on the camera, so you can try again.\n\n(${String((failed[0].error as Error)?.message ?? failed[0].error)})`);
+    } catch (e) { fail(e); }
   };
 
   // The camera only fires with its Wi-Fi off, so the shutter lives on the Bluetooth-only screen.
@@ -139,24 +173,30 @@ export default function Camera() {
 
   const unload = async (shots: CameraShot[]) => {
     const l = link.current!;
-    const have = await downloadedSet();
     let deleted = 0;
     try {
+      const have = await downloadedMap();
+      const { names } = await transfer(l, shots, have);
+      if (names.length) setFreshNames((f) => [...f, ...names]);
+      let kept = 0;
       for (let i = 0; i < shots.length && !cancelled.current; i++) {
         const p = shots[i];
-        setPhase({ k: 'download', done: i, total: shots.length, current: `Unloading ${p.dng}` });
-        const base = p.dng.split('/').pop()!;
-        let name = have.has(p.dng) && photoFile(base).exists ? base : null;
-        if (!name) name = await fetchShot(l, p);
-        else if (p.jpg && !cameraJpegFile(name).exists) await l.download(p.jpg, cameraJpegFile(name)).catch(() => {});
-        if ((photoFile(name).info().size ?? 0) <= 0) throw new Error(`${base} didn't download properly, so it was left on the camera`);
+        setPhase({ k: 'download', done: i, total: shots.length, title: 'Clearing the camera', note: p.dng });
+        const name = have.get(p.dng);
+        if (!name || !photoIsComplete(name)) { kept++; continue; }
         for (const x of p.extras) await l.deleteOnCamera(x);
         await l.deleteOnCamera(p.dng);
+        // The camera may reuse this path on the next roll, so forget it.
+        have.delete(p.dng);
+        markDownloaded(have);
         deleted++;
       }
+      if (cancelled.current) return;
       await listFiles();
-      Alert.alert('Roll unloaded', `${deleted} photos are in the app and cleared from the camera.`);
+      if (kept) Alert.alert('Roll partly unloaded', `${deleted} photos are in the app and cleared from the camera. ${kept} didn't download properly, so they were left on the camera.`);
+      else Alert.alert('Roll unloaded', `${deleted} photos are in the app and cleared from the camera.`);
     } catch (e) {
+      if (cancelled.current) return;
       Alert.alert('Unload stopped', `${deleted} photos were cleared before this: ${String((e as Error).message ?? e)}`);
       listFiles().catch(fail);
     }
@@ -252,6 +292,10 @@ export default function Camera() {
 
         {phase.k === 'files' && (
           <>
+            {freshNames.length > 0 && (
+              <Button kind="solid" title={`Develop the ${freshNames.length} you just downloaded`}
+                onPress={() => { setSelection(freshNames); setFreshNames([]); router.push('/develop'); }} />
+            )}
             <View style={[s.row, { justifyContent: 'space-between', marginTop: 4 }]}>
               <Label>On the camera</Label>
               <Text style={[s.mono, { color: C.accSoft }]}>{phase.all.length} photos · {phase.fresh.length} new</Text>
@@ -278,9 +322,9 @@ export default function Camera() {
 
         {phase.k === 'download' && (
           <View style={[s.card, { gap: 8 }]}>
-            <Label>Transferring</Label>
-            <Text style={{ color: C.text, fontFamily: F.monoBold, fontSize: 28 }}>{phase.done + 1}<Text style={{ color: C.faint }}> / {phase.total}</Text></Text>
-            <Text numberOfLines={1} style={s.mono}>{phase.current}</Text>
+            <Label>{phase.title}</Label>
+            <Text style={{ color: C.text, fontFamily: F.monoBold, fontSize: 28 }}>{phase.done}<Text style={{ color: C.faint }}> / {phase.total}</Text></Text>
+            <Text numberOfLines={1} style={s.mono}>{phase.note}</Text>
             <View style={{ height: 4, backgroundColor: C.line, borderRadius: 2, marginTop: 4 }}>
               <View style={{ height: 4, width: `${(100 * phase.done) / phase.total}%`, backgroundColor: C.acc, borderRadius: 2 }} />
             </View>

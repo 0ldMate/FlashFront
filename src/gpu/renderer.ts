@@ -3,7 +3,9 @@
 /// <reference types="@webgpu/types" />
 
 import type { Lut3d } from '../color/lut';
-import { stopsAboveMidGreyToAcescct } from '../color/transfer';
+import { FM1_WB_TO_ACESCG, SENSOR_BLACK, SENSOR_WHITE } from '../color/matrices';
+import { ACESCG_TO_PROPHOTO, PROPHOTO_TO_LINSRGB, stopsAboveMidGreyToAcescct, TONE_LUT } from '../color/transfer';
+import type { CfaImage } from '../raw/tiff';
 import { HALATION_SCALES, cnrSigmaColor, halationScaleTint } from '../render/effects';
 import { makeImg, type Img } from '../render/image';
 import {
@@ -12,9 +14,17 @@ import {
 } from '../render/vibes';
 import { SHADERS } from './shaders.generated';
 
+/** Raw level (0..1) from which a channel counts as clipped, as in recoverHighlights. */
+const HIGHLIGHT_CLIP = 0.95;
+
+/** Whether `develop` can read this strip: the camera's packed 10-bit layout. */
+export const canDevelop = (cfa: CfaImage): boolean =>
+  cfa.bitsPerSample === 10 && cfa.width % 4 === 0 && cfa.height % 2 === 0
+  && cfa.cfaPattern.length === 4 && cfa.data.length >= (cfa.width * cfa.height * 5) / 4;
+
 const FORMAT: GPUTextureFormat = 'rgba32float';
 
-type Spec = string; // one char per binding: R ro-storage, T texture, S storage texture, U uniform
+type Spec = string; // one char per binding: R ro-storage, W rw-storage, T texture, S storage texture, U uniform
 const TABLE: [string, Spec, [string, string][]][] = [
   ['encode_tex.wgsl', 'TS', [['encode', 'main']]],
   ['lut_tex.wgsl', 'TRSU', [['lut', 'main']]],
@@ -34,6 +44,15 @@ const TABLE: [string, Spec, [string, string][]][] = [
   ['bloom_upadd.wgsl', 'TTSU', [['bloomUp', 'main']]],
   ['cnr.wgsl', 'TS', [['cnrToLab', 'main_to_lab'], ['cnrToAcescg', 'main_to_acescg']]],
   ['cnr.wgsl', 'TSU', [['cnrBilateral', 'main_bilateral'], ['cnrDespike', 'main_despike']]],
+  ['raw_bin.wgsl', 'RSU', [['rawBin', 'main']]],
+  ['raw_dilate.wgsl', 'TSU', [['rawDilate', 'main']]],
+  ['raw_chroma.wgsl', 'TWU', [['rawChromaRows', 'rows'], ['rawChromaTotal', 'total']]],
+  ['raw_finish.wgsl', 'TRSU', [['rawFinish', 'main']]],
+  ['gain.wgsl', 'TSU', [['gain', 'main']]],
+  ['resize_area.wgsl', 'TS', [['resizeArea', 'main']]],
+  ['grain_layer.wgsl', 'RRSU', [['grainLayer', 'main']]],
+  ['neutral.wgsl', 'TRSU', [['neutral', 'main']]],
+  ['pack8.wgsl', 'TWU', [['pack8', 'main']]],
 ];
 
 /** A texture plus its size. */
@@ -58,6 +77,7 @@ export class GpuRenderer {
         entries: [...spec].map((ch, i): GPUBindGroupLayoutEntry => {
           const base = { binding: i, visibility: GPUShaderStage.COMPUTE };
           if (ch === 'R') return { ...base, buffer: { type: 'read-only-storage' } };
+          if (ch === 'W') return { ...base, buffer: { type: 'storage' } };
           if (ch === 'U') return { ...base, buffer: { type: 'uniform' } };
           if (ch === 'T') return { ...base, texture: { sampleType: 'unfilterable-float' } };
           return { ...base, storageTexture: { access: 'write-only', format: FORMAT } };
@@ -140,6 +160,10 @@ export class GpuRenderer {
   }
 
   private run(name: string, resources: Res[], w: number, h: number) {
+    this.dispatch(name, resources, Math.ceil(w / 8), Math.ceil(h / 8));
+  }
+
+  private dispatch(name: string, resources: Res[], groupsX: number, groupsY = 1) {
     const bg = this.device.createBindGroup({
       layout: this.layouts.get(name)!,
       entries: resources.map((r, i) => ({ binding: i, resource: 'createView' in r ? r.createView() : { buffer: r } })),
@@ -148,7 +172,7 @@ export class GpuRenderer {
     const pass = enc.beginComputePass();
     pass.setPipeline(this.pipes.get(name)!);
     pass.setBindGroup(0, bg);
-    pass.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8));
+    pass.dispatchWorkgroups(groupsX, groupsY);
     pass.end();
     this.device.queue.submit([enc.finish()]);
   }
@@ -314,12 +338,13 @@ export class GpuRenderer {
    * The LUT render as one GPU chain: vignette -> bloom -> CNR -> ACEScct -> LUT -> CA -> edge softness ->
    * softness -> grain -> sharpen. Input is the gained intermediate; output is display sRGB before the
    * post-gain/clip step (done by the caller, see pipeline.ts, or by `present`).
-   * The frame stays on the GPU until the next `release()`.
+   * The frame stays on the GPU until the next `release()`. Frames passed in must be kept (`keep`) or
+   * disposable: an unkept input is freed as soon as it has been used.
    */
-  renderLutFrame(gained: Img, v: VibeConfig, spatialScale: number, grainLayer: Img | null, grainDriver: number): Frame {
+  renderLutFrame(gained: Img | Frame, v: VibeConfig, spatialScale: number, grainLayer: Img | Frame | null, grainDriver: number): Frame {
     if (!this.lutBuf) throw new Error('No LUT loaded');
     const lutBuf = this.lutBuf;
-    let f = this.upload(gained);
+    let f = 'tex' in gained ? gained : this.upload(gained);
     if (v.enableVignette && v.vignetteStrengthPct > 0)
       f = this.step(f, (x) => this.simple('vignette', x, Math.min(1, pct(v.vignetteStrengthPct)), vignetteColorPctToShift(v.vignetteColorPct), vignetteCurveToPower(v.vignetteCurve)));
     if (v.enableBloom && v.bloomStrengthPct > 0)
@@ -342,7 +367,7 @@ export class GpuRenderer {
       f = this.step(f, (x) => this.edgeSoftness(x, v.edgeSoftnessSigma * spatialScale, pct(v.edgeSoftnessStrengthPct), pct(v.edgeSoftnessStartPct)));
     if (v.enableSoftness && v.softnessSigma > 0) f = this.step(f, (x) => this.blur(x, v.softnessSigma * spatialScale));
     if (v.enableGrain && v.grainStrengthPct > 0 && grainLayer) {
-      const g = this.upload(grainLayer);
+      const g = 'tex' in grainLayer ? grainLayer : this.upload(grainLayer);
       f = this.step(f, (x) => this.two('grain', x, g, pct(v.grainStrengthPct), 0.2, grainHighlightBias(grainDriver)));
       this.free(g);
     }
@@ -356,6 +381,120 @@ export class GpuRenderer {
     } finally {
       this.release();
     }
+  }
+
+  // ---- developing and export, without leaving the GPU ----
+
+  /** Take a frame out of `release()`'s hands; the caller destroys it with `destroyFrame`. */
+  keep(f: Frame): Frame {
+    const i = this.live.indexOf(f.tex);
+    if (i >= 0) this.live.splice(i, 1);
+    return f;
+  }
+
+  destroyFrame(f: Frame) { f.tex.destroy(); }
+
+  /**
+   * A packed 10-bit CFA strip -> half-size linear ACEScg: developDng's pipeline in compute shaders.
+   * Check `canDevelop` first.
+   */
+  develop(cfa: CfaImage): Frame {
+    const w = cfa.width >> 1, h = cfa.height >> 1;
+    const bytes = (cfa.width * cfa.height * 5) / 4;
+    const size = Math.ceil(bytes / 4) * 4;
+    const raw = this.device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    this.live.push(raw);
+    let src = cfa.data.subarray(0, bytes);
+    if (size !== bytes) { const p = new Uint8Array(size); p.set(src); src = p; }
+    this.device.queue.writeBuffer(raw, 0, src as Uint8Array<ArrayBuffer>);
+
+    const clip = HIGHLIGHT_CLIP;
+    const binned = this.tex(w, h);
+    this.run('rawBin', [raw, binned.tex, this.uniform(cfa.width, SENSOR_BLACK, 1 / ((cfa.whiteLevel ?? SENSOR_WHITE) - SENSOR_BLACK), clip, ...cfa.cfaPattern)], w, h);
+    const near = this.step(this.simple('rawDilate', binned, 1, 0), (f) => this.simple('rawDilate', f, 0, 1));
+    const parts = this.device.createBuffer({ size: (h + 1) * 32, usage: GPUBufferUsage.STORAGE });
+    this.live.push(parts);
+    const u = this.uniform(clip);
+    this.dispatch('rawChromaRows', [near.tex, parts, u], Math.ceil(h / 64));
+    this.dispatch('rawChromaTotal', [near.tex, parts, u], 1);
+    this.free(near);
+    const m = FM1_WB_TO_ACESCG;
+    const out = this.tex(w, h);
+    this.run('rawFinish', [binned.tex, parts, out.tex, this.uniform(m[0], m[1], m[2], 0, m[3], m[4], m[5], 0, m[6], m[7], m[8], 0, clip)], w, h);
+    this.free(binned);
+    return out;
+  }
+
+  /** Area-weighted downscale. */
+  resize(src: Frame, width: number, height: number): Frame {
+    const dst = this.tex(width, height);
+    this.run('resizeArea', [src.tex, dst.tex], width, height);
+    return dst;
+  }
+
+  gain(src: Frame, gain: number[]): Frame { return this.simple('gain', src, gain[0], gain[1], gain[2]); }
+
+  /** Halation baked into a frame; returns `f` itself when the vibe has none. */
+  bakeHalationFrame(f: Frame, v: VibeConfig, spatialScale: number): Frame {
+    if (!(v.enableHalation && v.halationStrengthPct > 0)) return f;
+    return this.halation(f, stopsAboveMidGreyToAcescct(v.halationThresholdStops),
+      v.halationBlurRadius * spatialScale, pct(v.halationStrengthPct), v.halationWarmthPct);
+  }
+
+  private tileBufs = new Map<number, { buf: GPUBuffer; tw: number; th: number; n: number }>();
+
+  /** A random grain layer. `tiles(scale)` is only called the first time a scale is used. */
+  grainLayerFrame(width: number, height: number, spatialScale: number, tiles: (scale: number) => Img[], random: () => number = Math.random): Frame | null {
+    let t = this.tileBufs.get(spatialScale);
+    if (!t) {
+      const imgs = tiles(spatialScale);
+      if (!imgs.length) return null;
+      const len = imgs[0].data.length, all = new Float32Array(len * imgs.length);
+      imgs.forEach((im, i) => all.set(im.data, i * len));
+      t = { buf: this.storage(all, true), tw: imgs[0].width, th: imgs[0].height, n: imgs.length };
+      this.tileBufs.set(spatialScale, t);
+    }
+    const cols = Math.ceil(width / t.tw), rows = Math.ceil(height / t.th);
+    const cells = new Uint32Array(cols * rows);
+    for (let i = 0; i < cells.length; i++) cells[i] = Math.floor(random() * t.n) | (random() > 0.5 ? 256 : 0) | (random() > 0.5 ? 512 : 0);
+    const cb = this.device.createBuffer({ size: cells.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    this.device.queue.writeBuffer(cb, 0, cells);
+    this.live.push(cb);
+    const dst = this.tex(width, height);
+    this.run('grainLayer', [t.buf, cb, dst.tex, this.uniform(t.tw, t.th, cols)], width, height);
+    return dst;
+  }
+
+  private curveBuf: GPUBuffer | null = null;
+
+  /** Display sRGB with no look (the profile tone curve instead of a LUT). */
+  neutral(src: Frame): Frame {
+    this.curveBuf ??= this.storage(TONE_LUT as Float32Array<ArrayBuffer>, true);
+    const a = ACESCG_TO_PROPHOTO, b = PROPHOTO_TO_LINSRGB;
+    const cols = (m: readonly number[]) => [m[0], m[3], m[6], 0, m[1], m[4], m[7], 0, m[2], m[5], m[8], 0];
+    const dst = this.tex(src.width, src.height);
+    this.run('neutral', [src.tex, this.curveBuf, dst.tex, this.uniform(...cols(a), ...cols(b))], src.width, src.height);
+    return dst;
+  }
+
+  /**
+   * A rendered frame as 8-bit RGBA, with the post-gain and clip applied. All GPU work is submitted
+   * before this returns its promise, so the caller may `release()` straight away.
+   */
+  readRgba8(f: Frame, preLutEv = 0): Promise<Uint8Array> {
+    const size = f.width * f.height * 4;
+    const packed = this.device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+    this.live.push(packed);
+    this.run('pack8', [f.tex, packed, this.uniform(2 ** -preLutEv)], f.width, f.height);
+    const out = this.device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const enc = this.device.createCommandEncoder();
+    enc.copyBufferToBuffer(packed, 0, out, 0, size);
+    this.device.queue.submit([enc.finish()]);
+    return out.mapAsync(GPUMapMode.READ).then(() => {
+      const px = new Uint8Array(out.getMappedRange().slice(0));
+      out.unmap();
+      return px;
+    }).finally(() => out.destroy());
   }
 
   // ---- on-screen preview ----

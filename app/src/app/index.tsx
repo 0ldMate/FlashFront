@@ -2,6 +2,7 @@ import { File } from 'expo-file-system';
 import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, BackHandler, FlatList, Image, Pressable, Text, View } from 'react-native';
+import { setSelection } from '../lib/batch';
 import { VIBE_PRESETS } from '../lib/core';
 import { cameraJpegFile, deletePhoto, frameLabel, importPicked, listPhotos, noPreviewFile, peekVibe, thumbFile, type Photo } from '../lib/library';
 import { onThumb, quickThumb } from '../lib/thumbs';
@@ -74,6 +75,13 @@ export default function Library() {
       { text: 'Cancel', style: 'cancel' },
       { text: 'Delete', style: 'destructive', onPress: () => { selected.forEach((name) => deletePhoto(name)); setSelected(null); refresh(); } },
     ]);
+  };
+
+  const onDevelopSelected = () => {
+    if (!selected?.size) return;
+    setSelection(photos.filter((p) => selected.has(p.name)).map((p) => p.name)); // in Roll order
+    setSelected(null);
+    router.push('/develop');
   };
 
   const selecting = selected !== null;
@@ -157,9 +165,10 @@ export default function Library() {
         }}
       />
       {selecting && (
-        <View style={{ paddingHorizontal: 20, paddingVertical: 12, borderTopWidth: 1, borderTopColor: C.line }}>
-          <Button kind="danger" title={selected.size ? `Delete ${selected.size} ${selected.size === 1 ? 'photo' : 'photos'}` : 'Tap photos to select them'}
-            disabled={!selected.size} onPress={onDeleteSelected} />
+        <View style={[s.row, { paddingHorizontal: 20, paddingVertical: 12, borderTopWidth: 1, borderTopColor: C.line }]}>
+          <Button kind="primary" title={selected.size ? `Develop ${selected.size}` : 'Tap photos to select'} style={{ flex: 2 }}
+            disabled={!selected.size} onPress={onDevelopSelected} />
+          <Button kind="danger" title="Delete" style={{ flex: 1 }} disabled={!selected.size} onPress={onDeleteSelected} />
         </View>
       )}
     </Screen>

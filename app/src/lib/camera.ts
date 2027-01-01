@@ -2,13 +2,14 @@
 // then HTTP over that Wi-Fi to list and download photos. See ../../../docs/camera-protocol.md.
 // Everything here is local: no account and no internet.
 import { PermissionsAndroid, Platform } from 'react-native';
-import { BleManager, type Device } from 'react-native-ble-plx';
+import { BleManager, ConnectionPriority, type Device } from 'react-native-ble-plx';
 import WifiManager from 'react-native-wifi-reborn';
 import { File } from 'expo-file-system';
 import {
   CameraHttp, CHAR, fromBase64, newRollParams, parseShootingParams, SELFTIMER_PAYLOAD, type ShootingParams, isAllowedCameraIp, makeApCredentials, MODELS, parseAdvertisementHeader,
   parseWifiStatus, SERVICE_UUID, toBase64, WifiMode, wifiProvisioningWrites, type FileEntry, type ModelNumber,
 } from './core';
+import { holdScreen, holdWifi } from './native';
 import { localToken } from './token';
 
 /** One photo on the camera: its DNG, the camera's JPEG if any, and every other file of the same shot (sidecars). */
@@ -95,7 +96,7 @@ export class CameraLink {
     const deadline = Date.now() + 10000;
     let last = 'no answer';
     while (Date.now() < deadline) {
-      await sleep(500);
+      await sleep(200);
       const st = parseWifiStatus(await this.read(CHAR.WIFISTATUS));
       if (st.status === 'connected') {
         if (!isAllowedCameraIp(st.ipAddress)) throw new Error(`Camera reported an unexpected address ${st.ipAddress}`);
@@ -201,10 +202,42 @@ export class CameraLink {
     await this.need().deleteFile(path);
   }
 
-  /** Download one camera file into `dest`. Uses the native downloader, so big DNGs don't go through JS. */
-  async download(path: string, dest: File): Promise<void> {
+  /**
+   * Download one camera file into `dest` and return its size. Uses the native downloader, so big DNGs
+   * don't go through JS. The file only gets its real name once it has all arrived.
+   */
+  async download(path: string, dest: File): Promise<number> {
     const http = this.need();
-    await File.downloadFileAsync(`${http.base}/files/${path}`, dest, { idempotent: true });
+    const part = new File(`${dest.uri}.part`);
+    try {
+      await File.downloadFileAsync(`${http.base}/files/${path}`, part, { idempotent: true });
+      const size = part.info().size ?? 0;
+      if (size <= 0) throw new Error(`${path} arrived empty`);
+      if (dest.exists) dest.delete();
+      part.moveSync(dest);
+      return size;
+    } catch (e) {
+      const left = new File(`${dest.uri}.part`);
+      if (left.exists) left.delete();
+      throw e;
+    }
+  }
+
+  /**
+   * Give a big transfer the best conditions: the camera shares one radio between Bluetooth and Wi-Fi,
+   * so ask for a quieter Bluetooth link, and keep the phone's Wi-Fi and screen from sleeping.
+   * Returns the function that puts everything back.
+   */
+  async boostTransfer(): Promise<() => void> {
+    const priority = (p: ConnectionPriority) => this.device.requestConnectionPriority(p).catch(() => {});
+    const releaseScreen = holdScreen();
+    holdWifi(true);
+    await withTimeout(priority(ConnectionPriority.LowPower), 2000).catch(() => {});
+    return () => {
+      releaseScreen();
+      holdWifi(false);
+      priority(ConnectionPriority.Balanced);
+    };
   }
 
   private need(): CameraHttp {

@@ -39,10 +39,9 @@ export type RenderInput = {
   lutInterpolation?: 'tetrahedral' | 'trilinear';
 };
 
-/** Exposure, WB, tint and the pre-LUT EV shifts as one linear gain. */
-export function prepare(inp: RenderInput) {
+/** Exposure, WB, tint and the pre-LUT EV shifts as one linear RGB gain. */
+export function gains(inp: Pick<RenderInput, 'vibe' | 'adjustments' | 'exposureSeconds'>) {
   const { vibe: v, adjustments: a } = inp;
-  let img = inp.intermediate;
 
   const f = v.reverseAeStrength;
   const revGain = v.enableReverseAutoexposure && inp.exposureSeconds && inp.exposureSeconds > 0
@@ -55,12 +54,18 @@ export function prepare(inp: RenderInput) {
   const tint = tintToAcescgGain(a.tint);
   const ev = 2 ** (a.exposureEv + v.baseExposureOffsetV2 + preLutEv);
   const gain = [wb[0] * tint[0] * ev, wb[1] * tint[1] * ev, wb[2] * tint[2] * ev].map(Math.fround);
+  return { gain, preLutEv, grainDriver: f * revEv + a.pushPullEv };
+}
+
+/** `gains` applied to the image. */
+export function prepare(inp: RenderInput) {
+  const { gain, preLutEv, grainDriver } = gains(inp);
+  let img = inp.intermediate;
   if (gain.some((g) => Math.abs(g - 1) > 1e-8)) {
     const g = makeImg(img.width, img.height);
     for (let i = 0; i < g.data.length; i++) g.data[i] = img.data[i] * gain[i % 3];
     img = g;
   }
-  const grainDriver = f * revEv + a.pushPullEv;
   return { gained: img, preLutEv, grainDriver };
 }
 

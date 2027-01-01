@@ -1,17 +1,12 @@
-// JPEG export. jpeg-js returns a Node Buffer when `module` exists (it does under Metro), so it needs
+// JPEG encoding in JS, only for tiny previews embedded in imported DNGs (photos use lib/native).
+// jpeg-js returns a Node Buffer when `module` exists (it does under Metro), so it needs
 // a Buffer global; React Native has none, so install the `buffer` package's.
 import { Buffer } from 'buffer';
-import { toRgba8, type Img } from './core';
 
 const g = globalThis as { Buffer?: unknown };
 if (typeof g.Buffer === 'undefined') g.Buffer = Buffer;
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const encode: (img: { data: Uint8Array; width: number; height: number }, quality: number) => { data: Uint8Array } = require('jpeg-js/lib/encoder');
-
-export function encodeJpeg(img: Img, quality = 92): Uint8Array {
-  const out = encode({ data: toRgba8(img), width: img.width, height: img.height }, quality).data;
-  return new Uint8Array(out.buffer, out.byteOffset, out.byteLength);
-}
 
 /** 8-bit RGB pixels to JPEG, shrunk (box filter) so the long edge is at most maxEdge. */
 export function encodeRgb8Jpeg(rgb: Uint8Array, width: number, height: number, maxEdge = 480, quality = 85): Uint8Array {

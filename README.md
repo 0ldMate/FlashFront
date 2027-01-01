@@ -9,8 +9,9 @@ a Bluetooth remote shutter with a self-timer, photo download over the camera's o
 - **No account, no sign-in, no internet.** The app only ever talks to the camera.
 - **Remote shutter**: fire now, or after 3, 5 or 10 seconds (the countdown runs on the phone).
 - **Download**: new photos, all photos, or "unload" the roll (download everything, then clear the camera so the roll starts again).
+- **Bulk develop**: select any number of photos, pick one look for all of them (or keep each photo's own), and save them all to your gallery.
 - **Edit**: live GPU preview with five looks (Classic V1, Disposable, Point & Shoot, Rangefinder, Monochrome), plus exposure, warmth, tint and push/pull. Hold to compare with the original. Save full-size JPEGs to your gallery.
-- **Roll**: every photo in one grid, multi-select delete.
+- **Roll**: every photo in one grid, multi-select to develop or delete.
 
 > FlashFront is an independent project. It is not made, endorsed or supported by Flashback or
 > Tykee Labs. "Flashback" and "ONE35" are their trademarks, used here only to say which camera this
@@ -37,7 +38,8 @@ you may need to allow installs from your browser or file manager).
    only fires while its Wi-Fi is off.
 3. **Download photos** turns on the camera's Wi-Fi and joins it. When you're done, **Back to shooting**
    turns the camera's Wi-Fi off again.
-4. Tap a photo on the Roll to edit it.
+4. Tap a photo on the Roll to edit it, or tap **Select** to develop several at once. After a download,
+   the camera screen also offers to develop everything you just brought over.
 
 ## Want a discount on a Flashback Camera?
 Use my [affiliate link](https://www.joinflashback.co/JOSH37952) for 5% off your order. 
@@ -56,10 +58,10 @@ against the desktop code.
 | `src/raw/` | DNG reading, half-size develop to linear ACEScg, fast thumbnail develop |
 | `src/color/` | colour matrices for the ONE35 V2, `.cube` and binary LUTs |
 | `src/render/` | the edit pipeline on the CPU |
-| `src/gpu/` | the same pipeline on WebGPU (LoFi Logic's shaders plus `present.wgsl`) |
-| `src/edit/` | one photo being edited |
-| `src/camera/` | camera protocol: BLE encoders and the HTTP client |
-| `app/` | the Expo (React Native) Android app |
+| `src/gpu/` | the same pipeline on WebGPU (LoFi Logic's shaders, plus our own for RAW develop, grain layout, resizing and output) |
+| `src/edit/` | one photo being edited: `gpuPhoto.ts` is what the app uses, `session.ts` its CPU reference |
+| `src/camera/` | camera protocol: BLE encoders, the HTTP client and the download scheduler |
+| `app/` | the Expo (React Native) Android app; `app/modules/` has its small Kotlin module (JPEG encoding, Wi-Fi and screen locks) |
 | `assets/` | LUTs and grain tiles |
 | `tools/` | asset and shader generators |
 | `test/` | `npm test` |
@@ -80,7 +82,8 @@ The release build is signed with the debug key unless `FLASHFRONT_KEYSTORE` poin
 
 ## Status
 Checked on a real ONE35 V2: Bluetooth connect, the remote shutter and self-timer, joining the
-camera's Wi-Fi, listing and downloading photos, switching back to shooting, and editing.
+camera's Wi-Fi, listing and downloading photos, switching back to shooting, and editing (0.1.0).
+Not yet checked on a phone: 0.2.0's GPU develop, bulk developing and parallel downloads.
 
 ## Licence
 GPL-3.0, like LoFi Logic's editor it builds on. See [LICENSE](LICENSE). Fonts: Inter and JetBrains

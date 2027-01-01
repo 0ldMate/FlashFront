@@ -1,0 +1,15 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'app.flashfront'
+version = '0.2.0'
+
+android {
+  namespace "app.flashfront.nativekit"
+  defaultConfig {
+    versionCode 1
+    versionName "0.2.0"
+  }
+}

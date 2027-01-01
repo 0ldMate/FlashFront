@@ -4,13 +4,10 @@ import * as MediaLibrary from 'expo-media-library';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Image, Pressable, ScrollView, Text, View } from 'react-native';
-import { Canvas, useCanvasRef, useDevice, type RNCanvasContext } from 'react-native-webgpu';
-import { loadGrainTiles, loadLut } from '../../lib/assets';
-import {
-  defaultAdjustments, developDng, EditSession, GpuRenderer, PUSH_PULL_RANGE_EV, render, renderGpu, renderGpuFrame, VIBE_PRESETS,
-  type Img, type ImageAdjustments, type Look,
-} from '../../lib/core';
-import { encodeJpeg } from '../../lib/jpeg';
+import { Canvas, useCanvasRef, type RNCanvasContext } from 'react-native-webgpu';
+import { exportTitle, saveToGallery } from '../../lib/batch';
+import { defaultAdjustments, GpuPhoto, PUSH_PULL_RANGE_EV, VIBE_PRESETS, type ImageAdjustments, type Look } from '../../lib/core';
+import { editAssets, useGpu } from '../../lib/gpu';
 import { writeThumb } from '../../lib/thumbs';
 import { cameraJpegFile, deletePhoto, frameLabel, photoFile, readLook, writeLook } from '../../lib/library';
 import { Button, C, Chip, F, Label, Screen, TopBar, s } from '../../lib/ui';
@@ -22,35 +19,35 @@ const SLIDERS: { key: keyof ImageAdjustments; label: string; min: number; max: n
   { key: 'pushPullEv', label: 'Push / pull', min: -PUSH_PULL_RANGE_EV, max: PUSH_PULL_RANGE_EV, step: 0.1, fmt: (v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)} EV` },
 ];
 
+const PREVIEW_LONG_EDGE = 1200;
 const yieldToUi = () => new Promise((r) => setTimeout(r, 30));
 
 export default function Edit() {
   const { name } = useLocalSearchParams<{ name: string }>();
-  const { device } = useDevice();
-  const gpu = useMemo(() => (device ? new GpuRenderer(device) : null), [device]);
   const canvas = useCanvasRef();
   const ctx = useRef<RNCanvasContext | null>(null);
 
-  const [session, setSession] = useState<EditSession | null>(null);
+  const [photo, setPhoto] = useState<GpuPhoto | null>(null);
   const [look, setLook] = useState<Look | null>(null);
   const [status, setStatus] = useState<string | null>('Developing');
   const [error, setError] = useState<string | null>(null);
+  const gpu = useGpu((e) => { setError(e.message); setStatus(null); });
   const [comparing, setComparing] = useState(false);
   /** What "before" shows: the camera's own JPEG when there is one, else the photo with no look. */
   const [beforeKind, setBeforeKind] = useState<'camera' | 'unedited'>('camera');
-  const neutral = useRef<Img | null>(null);
   const camJpeg = useMemo(() => { const f = cameraJpegFile(name); return f.exists ? f.uri : null; }, [name]);
 
   // Develop once.
   useEffect(() => {
+    if (!gpu) return;
     let live = true;
     (async () => {
       try {
-        const [bytes, tiles, saved] = await Promise.all([photoFile(name).bytes(), loadGrainTiles(), readLook(name)]);
-        await yieldToUi();
-        const developed = developDng(bytes);
+        const [bytes, assets, saved] = await Promise.all([photoFile(name).bytes(), editAssets(), readLook(name)]);
         if (!live) return;
-        setSession(new EditSession(developed, { loadLut, grainTiles: tiles }));
+        const p = GpuPhoto.fromDng(gpu, bytes, assets);
+        photoRef.current = p;
+        setPhoto(p);
         savedLook.current = JSON.stringify(saved);
         setLook(saved);
         setStatus(null);
@@ -59,14 +56,14 @@ export default function Edit() {
       }
     })();
     return () => { live = false; };
-  }, [name]);
+  }, [name, gpu]);
 
   // Preview: one render at a time, always of the latest look.
   const busy = useRef(false);
   const want = useRef<Look | 'unedited' | null>(null);
   const lastLook = useRef<Look | null>(null);
   const draw = useCallback(async () => {
-    if (busy.current || !session || !gpu) return;
+    if (busy.current || !photo || !gpu) return;
     busy.current = true;
     try {
       while (want.current) {
@@ -78,35 +75,48 @@ export default function Edit() {
           c.configure({ device: gpu.device, format: navigator.gpu.getPreferredCanvasFormat(), alphaMode: 'opaque' });
           ctx.current = c;
         }
-        if (l === 'unedited') {
-          neutral.current ??= render(session.neutralInput('preview'));
-          gpu.present(gpu.upload(neutral.current), ctx.current.getCurrentTexture(), 0);
-        } else {
-          lastLook.current = l;
-          const inp = await session.input(l, 'preview', gpu);
-          const { frame, preLutEv } = renderGpuFrame(inp, gpu);
+        const show = l === 'unedited' ? null : l;
+        if (show) lastLook.current = show;
+        const lut = show ? await photo.lutFor(show) : null;
+        if (closed.current) break;
+        try {
+          const { frame, preLutEv } = photo.frame(show, lut, PREVIEW_LONG_EDGE);
           gpu.present(frame, ctx.current.getCurrentTexture(), preLutEv);
+          ctx.current.present();
+        } finally {
+          gpu.release();
         }
-        ctx.current.present();
-        gpu.release();
       }
     } catch (e) {
       setError(String((e as Error).message ?? e));
     } finally {
       busy.current = false;
     }
-  }, [session, gpu, canvas]);
+  }, [photo, gpu, canvas]);
 
-  // Refresh the Roll thumbnail with the final look when leaving the editor.
-  const sessionRef = useRef<EditSession | null>(null);
-  sessionRef.current = session;
+  // When leaving the editor: refresh the Roll thumbnail with the final look, then free the photo.
+  const photoRef = useRef<GpuPhoto | null>(null);
   const savedLook = useRef<string | null>(null);
-  useEffect(() => () => {
-    const l = lastLook.current, ses = sessionRef.current;
-    if (!l || !ses) return;
-    writeLook(name, l);
-    // Only re-render the thumbnail if the look changed, and after the screen transition.
-    if (JSON.stringify(l) !== savedLook.current) setTimeout(() => writeThumb(name, ses.developed, l).catch(() => {}), 700);
+  const closed = useRef(false);
+  const exporting = useRef<Promise<void>>(Promise.resolve());
+  useEffect(() => {
+    closed.current = false;
+    return () => {
+      closed.current = true;
+      const l = lastLook.current, p = photoRef.current;
+      photoRef.current = null;
+      if (!p) return;
+      const exists = photoFile(name).exists; // not when it was just deleted
+      if (l && exists) writeLook(name, l);
+      // Only re-render the thumbnail if the look changed, and after the screen transition.
+      const redo = l && exists && JSON.stringify(l) !== savedLook.current;
+      setTimeout(async () => {
+        try {
+          await exporting.current;
+          if (redo) await writeThumb(name, p, l);
+        } catch { /* the old thumbnail stays */ } finally { p.destroy(); }
+      }, redo ? 700 : 0);
+    };
   }, [name]);
 
   useEffect(() => {
@@ -134,24 +144,23 @@ export default function Edit() {
   const setAdj = (k: keyof ImageAdjustments, v: number) => setLook((l) => (l ? { ...l, adjustments: { ...l.adjustments, [k]: v } } : l));
 
   const onExport = async () => {
-    if (!session || !gpu || !look) return;
+    if (!photo || !look) return;
+    let done = () => {};
+    exporting.current = new Promise((r) => { done = r; });
     try {
       const perm = await MediaLibrary.requestPermissionsAsync(true);
       if (!perm.granted) { Alert.alert('No access to photos', 'Allow saving to photos to export.'); return; }
       setStatus('Rendering full size');
       await yieldToUi();
-      const img = await renderGpu(await session.input(look, 'full', gpu), gpu);
+      const px = await photo.pixels(look);
+      photo.releaseFull();
       setStatus('Saving');
-      await yieldToUi();
-      const out = new File(Paths.cache, `${name.replace(/\.dng$/i, '')}-${look.vibeId}.jpg`);
-      out.writeSync(encodeJpeg(img));
-      await MediaLibrary.Asset.create(out.uri);
-      out.delete();
-      session.releaseFull();
+      await saveToGallery(px, exportTitle(name, look));
       Alert.alert('Saved', 'The photo is in your gallery.');
     } catch (e) {
       Alert.alert('Export failed', String((e as Error).message ?? e));
     } finally {
+      done();
       setStatus(null);
     }
   };
@@ -192,7 +201,7 @@ export default function Edit() {
             <Text style={{ color: C.onAcc, fontFamily: F.monoBold, fontSize: 10, letterSpacing: 1.5 }}>{showCamera ? 'CAMERA JPEG' : 'ORIGINAL · NO LOOK'}</Text>
           </View>
         )}
-        {(status || !gpu) && (
+        {(status || (!gpu && !error)) && (
           <View style={{ position: 'absolute', inset: 0, alignItems: 'center', justifyContent: 'center', gap: 10, backgroundColor: C.bg + 'cc' }}>
             <ActivityIndicator color={C.acc} size="large" />
             <Text style={[s.mono, { color: C.accSoft, letterSpacing: 1 }]}>{(status ?? 'Starting the GPU').toUpperCase()}</Text>

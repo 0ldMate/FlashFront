@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { developDng, halfSize, unpackSamples } from '../src/raw/develop';
-import { findCfa, readDngInfo, TiffReader } from '../src/raw/tiff';
+import { dngIsComplete, findCfa, readDngInfo, TiffReader } from '../src/raw/tiff';
 
 // Fixture made by scripts/make_fixture.py: a synthetic 10-bit RGGB DNG and LibRaw's (rawpy) develop of it.
 const dir = new URL('./fixtures/', import.meta.url);
@@ -40,4 +40,11 @@ test('ACEScg intermediate matches the reference pipeline', () => {
   const res = developDng(dng);
   assert.equal(res.isFlashback, true);
   assert.ok(maxAbsDiff(res.image.data, f32('synthetic.acescg.f32')) < 1e-3);
+});
+
+test('spots a DNG that was cut short', () => {
+  assert.equal(dngIsComplete(dng, dng.length), true);
+  assert.equal(dngIsComplete(dng, dng.length / 2), false);
+  assert.equal(dngIsComplete(dng.subarray(0, 20), dng.length), false);
+  assert.equal(dngIsComplete(new Uint8Array(4096), 4096), false);
 });

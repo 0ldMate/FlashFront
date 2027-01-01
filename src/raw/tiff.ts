@@ -134,6 +134,16 @@ export function findCfaLayout(r: TiffReader): (Omit<CfaImage, 'data'> & { offset
   return undefined;
 }
 
+/** Whether a DNG of `size` bytes has all of its raw data, judging by its header (the first bytes of the file). */
+export function dngIsComplete(head: Uint8Array, size: number): boolean {
+  try {
+    const l = findCfaLayout(new TiffReader(head));
+    return !!l && l.length >= Math.floor((l.width * l.height * l.bitsPerSample) / 8) && l.offset + l.length <= size;
+  } catch {
+    return false;
+  }
+}
+
 /** The CFA strip: in IFD0 for camera files, in a SubIFD for LoFi Logic's own exports. */
 export function findCfa(r: TiffReader): CfaImage | undefined {
   for (const ifd of [r.ifd0, ...r.subIfds()]) {

@@ -73,7 +73,7 @@ export const stopsAboveMidGreyToAcescct = (stops: number): number =>
 /** Profile tone curve as (in, out) pairs; used when no LUT is active. */
 export const PROFILE_TONE_CURVE = [0, 0, 0.02, 0.02, 0.06, 0.1, 0.2, 0.42, 0.4, 0.7, 0.78, 0.95, 1, 1];
 
-const TONE_LUT = (() => {
+export const TONE_LUT = (() => {
   const n = 4096, xs: number[] = [], ys: number[] = [];
   for (let i = 0; i < PROFILE_TONE_CURVE.length; i += 2) { xs.push(PROFILE_TONE_CURVE[i]); ys.push(PROFILE_TONE_CURVE[i + 1]); }
   const lut = new Float32Array(n);
